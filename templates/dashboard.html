@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% set active_page = 'dashboard' %}
+{% block title %}Dashboard · LogStore{% endblock %}
+{% block head %}
+<style>
+  .chart { width:100%; height:auto; display:block }
+  .chart text { font:400 11px var(--font); fill:var(--muted) }
+  .legend { display:flex; flex-wrap:wrap; gap:14px; font-size:var(--fs-small); color:var(--muted) }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; vertical-align:-1px }
+  .bar-row { display:grid; grid-template-columns:minmax(120px,180px) 1fr auto; gap:12px; align-items:center }
+  .bar-row .track { height:8px; background:var(--rule); border-radius:4px; overflow:hidden }
+  .bar-row .track i { display:block; height:100%; background:var(--negative) }
+  .delta.up { color:var(--negative) } .delta.down { color:var(--positive) }
+</style>
+{% endblock %}
+{% block content %}
+<main class="page">
+  <header class="titlerow">
+    <div>
+      <h1>Dashboard</h1>
+      <p class="subline" id="subline">Đang đọc bộ đếm theo giờ…</p>
+    </div>
+    <div class="titleactions">
+      <label style="flex-direction:row;align-items:center;gap:8px">Khoảng
+        <select id="hours"><option value="6">6 giờ</option><option value="24" selected>24 giờ</option><option value="72">3 ngày</option><option value="168">7 ngày</option></select>
+      </label>
+      <button type="button" id="reload">Làm mới</button>
+    </div>
+  </header>
+  <div id="alertBanner" class="banner" hidden></div>
+  <section class="kpis" id="kpis" aria-label="Tổng quan"></section>
+  <section class="panel" aria-labelledby="chartTitle">
+    <div class="panel-head"><h2 id="chartTitle">Số sự kiện theo giờ</h2>
+      <div class="legend">{% for level in levels %}<span><i class="sw-{{ level }}"></i>{{ level }}</span>{% endfor %}</div>
+    </div>
+    <div class="panel-body"><div id="chart"></div><p class="hint">Dữ liệu lấy từ bộ đếm theo giờ trong column family <code>meta</code>, được cập nhật cùng WriteBatch với mỗi lần ghi, sửa, xóa; không phải quét lại sự kiện.</p></div>
+  </section>
+  <div class="grid2">
+    <section class="panel" aria-labelledby="topTitle">
+      <div class="panel-head"><h2 id="topTitle">Top 5 nguồn nhiều lỗi nhất</h2><span class="small muted">ERROR + FATAL</span></div>
+      <div class="panel-body" id="topSources"></div>
+    </section>
+    <section class="panel" aria-labelledby="rateTitle">
+      <div class="panel-head"><h2 id="rateTitle">Tỷ lệ lỗi theo nguồn</h2><span class="small muted" id="incidentNote"></span></div>
+      <div class="table-wrap" style="margin-top:12px">
+        <table><thead><tr><th>Nguồn</th><th class="num">Sự kiện</th><th class="num">Lỗi</th><th class="num">Tỷ lệ lỗi</th></tr></thead><tbody id="rates"></tbody></table>
+      </div>
+    </section>
+  </div>
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const {api, esc, fmtInt, status} = LS;
+  const $ = id => document.getElementById(id);
+  const colors = {DEBUG:'#b8c2cc', INFO:'#1b6c80', WARN:'#e0a800', ERROR:'#c4242a', FATAL:'#6b0f12'};
+  document.querySelectorAll('.legend i').forEach(i => { i.style.background = colors[i.className.slice(3)]; });
+  const levels = Object.keys(colors);
+  function delta(cur, prev) {
+    if (!prev) return cur ? '<span class="delta up">mới xuất hiện</span>' : 'không đổi';
+    const pct = (cur - prev) / prev * 100;
+    return '<span class="delta '+(pct>0?'up':'down')+'">'+(pct>0?'+':'')+pct.toLocaleString('vi-VN',{maximumFractionDigits:1})+'%</span> so với khoảng trước';
+  }
+  function kpi(label, value, note, lead) { return '<div class="kpi'+(lead?' lead':'')+'"><div class="label">'+label+'</div><div class="value">'+value+'</div><div class="note">'+note+'</div></div>'; }
+  function chart(series, hours) {
+    const W = 960, H = 260, left = 44, bottom = 28, top = 10, n = series.length;
+    const max = Math.max(1, ...series.map(s => levels.reduce((a, l) => a + s.counts[l], 0)));
+    const step = (W - left - 8) / n, bw = Math.max(2, step * 0.72);
+    let out = '<svg class="chart" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Biểu đồ cột chồng số sự kiện theo giờ">';
+    for (let g = 0; g <= 4; g++) {
+      const v = Math.round(max * g / 4), y = H - bottom - (H - bottom - top) * g / 4;
+      out += '<line x1="'+left+'" x2="'+W+'" y1="'+y+'" y2="'+y+'" stroke="#eef0f1"/><text x="'+(left-6)+'" y="'+(y+4)+'" text-anchor="end">'+fmtInt(v)+'</text>';
+    }
+    series.forEach((s, i) => {
+      let y = H - bottom; const x = left + i * step + (step - bw) / 2;
+      const total = levels.reduce((a, l) => a + s.counts[l], 0);
+      levels.forEach(l => {
+        const h = (H - bottom - top) * s.counts[l] / max; if (!h) return;
+        y -= h; out += '<rect x="'+x.toFixed(1)+'" y="'+y.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+h.toFixed(1)+'" fill="'+colors[l]+'"><title>'+
+          esc(new Date(s.ts).toLocaleString('vi-VN'))+' · '+l+': '+fmtInt(s.counts[l])+'</title></rect>';
+      });
+      const every = hours <= 24 ? (hours <= 6 ? 1 : 3) : 24;
+      const d = new Date(s.ts);
+      if (i % every === 0) out += '<text x="'+(x+bw/2).toFixed(1)+'" y="'+(H-10)+'" text-anchor="middle">'+(hours > 24 ? d.toLocaleDateString('vi-VN',{day:'2-digit',month:'2-digit'}) : String(d.getHours()).padStart(2,'0')+'h')+'</text>';
+      out += '<title>'+fmtInt(total)+'</title>';
+    });
+    return out + '</svg>';
+  }
+  async function load() {
+    const hours = Number($('hours').value);
+    try {
+      const d = await api('/api/dashboard?hours=' + hours);
+      const errors = d.totals.ERROR + d.totals.FATAL, prevErrors = d.previous_totals.ERROR + d.previous_totals.FATAL;
+      $('subline').textContent = 'Từ ' + new Date(d.start_ms).toLocaleString('vi-VN') + ' đến ' + new Date(d.end_ms).toLocaleString('vi-VN');
+      $('kpis').innerHTML = kpi('Tổng sự kiện', fmtInt(d.total), delta(d.total, d.previous_total), true) +
+        kpi('ERROR và FATAL', fmtInt(errors), delta(errors, prevErrors)) +
+        kpi('WARN', fmtInt(d.totals.WARN), delta(d.totals.WARN, d.previous_totals.WARN)) +
+        kpi('Sự cố đang xử lý', fmtInt(d.incidents.in_progress), 'Đã xử lý: ' + fmtInt(d.incidents.resolved));
+      $('chart').innerHTML = chart(d.series, hours);
+      const top = d.top_error_sources, most = Math.max(1, ...top.map(r => r.errors));
+      $('topSources').innerHTML = top.length ? top.map(r => '<div class="bar-row"><span class="mono">'+esc(r.source)+'</span><span class="track"><i style="width:'+(r.errors/most*100).toFixed(1)+'%"></i></span><span class="num">'+fmtInt(r.errors)+'</span></div>').join('') :
+        '<div class="empty-box">Không có lỗi trong khoảng này.</div>';
+      $('rates').innerHTML = d.sources.map(r => '<tr><td class="mono">'+esc(r.source)+'</td><td class="num">'+fmtInt(r.total)+'</td><td class="num">'+fmtInt(r.errors)+'</td><td class="num">'+(r.error_rate*100).toLocaleString('vi-VN',{maximumFractionDigits:2})+'%</td></tr>').join('') ||
+        '<tr><td colspan="4" class="empty muted">Không có dữ liệu.</td></tr>';
+      $('incidentNote').textContent = 'Sự cố: ' + fmtInt(d.incidents.in_progress) + ' đang xử lý · ' + fmtInt(d.incidents.resolved) + ' đã xử lý';
+    } catch (error) { $('subline').textContent = error.message; }
+    LS.alertBanner('alertBanner');
+  }
+  $('hours').addEventListener('change', load);
+  $('reload').addEventListener('click', load);
+  load();
+})();
+</script>
+{% endblock %}

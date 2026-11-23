@@ -4,7 +4,7 @@ import atexit
 import os
 
 from webapp import create_app
-from webapp.maintenance import start_retention_worker
+from webapp.maintenance import start_auto_maintenance, start_retention_worker
 from waitress import serve
 
 
@@ -36,9 +36,12 @@ def shutdown_application(application=app):
     if application.extensions.get("shutdown_complete"):
         return
     worker = application.extensions.pop("retention_worker", None)
+    auto_worker = application.extensions.pop("auto_maintenance", None)
     try:
         if worker is not None:
             worker.stop()
+        if auto_worker is not None:
+            auto_worker.stop()
     finally:
         try:
             active_store = application.extensions.get("logstore")
@@ -51,6 +54,7 @@ def shutdown_application(application=app):
 def run_server(application=app, server=serve):
     options = server_options()
     application.extensions["retention_worker"] = start_retention_worker(application)
+    application.extensions["auto_maintenance"] = start_auto_maintenance(application)
     try:
         server(application, **options)
     finally:

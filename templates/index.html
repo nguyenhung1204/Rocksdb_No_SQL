@@ -10,9 +10,11 @@
     </div>
     <div class="titleactions">
       <span class="muted small num" id="freshness"></span>
+      <button type="button" id="tailButton" aria-pressed="false">Theo dõi trực tiếp</button>
       <button type="button" id="refreshButton">Làm mới</button>
     </div>
   </header>
+  <div id="alertBanner" class="banner" hidden></div>
 
   <section class="kpis" id="stats" aria-label="Tình trạng cơ sở dữ liệu">
     <div class="kpi lead"><div class="label">ERROR và FATAL · 60 phút</div><div class="value"><span class="skeleton"></span></div></div>
@@ -31,6 +33,7 @@
         <form id="queryForm" class="fields">
           <label>Trace ID<input id="queryTrace" class="w-trace" maxlength="256" placeholder="DEMO-ORDER-001"></label>
           <label class="more">Từ khóa trong nội dung<input id="queryText" class="w-text" maxlength="500" placeholder="timeout"></label>
+          <label class="more">Kiểu tìm<select id="matchMode"><option value="word" selected>Từ hoàn chỉnh (chỉ mục)</option><option value="substring">Chuỗi con (quét)</option></select></label>
           <label class="more">Khoảng thời gian<select id="lastMinutes">
             <option value="15">15 phút gần nhất</option><option value="60" selected>1 giờ gần nhất</option>
             <option value="360">6 giờ gần nhất</option><option value="1440">24 giờ gần nhất</option><option value="">Tất cả</option>
@@ -39,10 +42,18 @@
           <label class="more">Nguồn<select id="querySource" style="max-width:200px"><option value="">Tất cả</option></select></label>
           <label class="more">Số dòng<input id="queryLimit" class="w-limit" type="number" value="50" min="1" max="1000"></label>
           <label class="check more"><input id="hideAudit" type="checkbox" checked>Ẩn nhật ký kiểm toán</label>
+          <label class="check more"><input id="openIncidents" type="checkbox">Chỉ lỗi chưa xử lý</label>
           <button type="button" id="moreFilters" class="phone-only" aria-expanded="false">Bộ lọc khác</button>
           <button type="submit" class="primary" id="searchButton">Tìm kiếm</button>
         </form>
-        <p class="hint">Khi có Trace ID, kết quả gồm toàn bộ thời gian của trace. Bấm một Trace ID trong bảng để xem cả luồng.</p>
+        <div class="fields">
+          <label>Bộ lọc đã lưu<select id="savedFilters" style="max-width:220px"><option value="">Chọn bộ lọc…</option></select></label>
+          <button type="button" id="deleteFilter" class="ghost danger" disabled>Xóa bộ lọc</button>
+          <button type="button" id="saveFilter">Lưu bộ lọc hiện tại</button>
+          <button type="button" id="exportCsv">Xuất CSV theo bộ lọc</button>
+          <span id="filterStatus" class="status small" role="status"></span>
+        </div>
+        <p class="hint">Khi có Trace ID, kết quả gồm toàn bộ thời gian của trace. Bấm một Trace ID trong bảng để mở dòng thời gian của trace đó.</p>
       </div>
       <div class="table-wrap">
         <table class="events-table">
@@ -124,10 +135,25 @@
 <dialog id="detailDialog" aria-labelledby="detailTitle">
   <h2 id="detailTitle">Chi tiết sự kiện</h2>
   <dl id="detailBody" class="detail"></dl>
+  <div id="incidentBox" hidden style="border-top:1px solid var(--rule);padding-top:14px;margin-bottom:16px">
+    <h3 style="margin:0 0 10px;font-size:14px">Xử lý sự cố <span id="incidentPill" class="pill"></span></h3>
+    {% if user.role in ['admin', 'operator'] %}
+    <div class="stack">
+      <div class="fields">
+        <label style="flex:0 0 170px">Chuyển trạng thái<select id="incidentStatus"><option value="new">Mới</option><option value="in_progress">Đang xử lý</option><option value="resolved">Đã xử lý</option></select></label>
+        <label style="flex:1 1 200px">Ghi chú<input id="incidentNote" maxlength="1000" placeholder="vd Đã liên hệ ngân hàng" style="width:100%"></label>
+        <button type="button" id="incidentSave">Cập nhật</button>
+      </div>
+      <p id="incidentMsg" class="status small" role="status"></p>
+    </div>
+    {% endif %}
+    <ul id="incidentHistory" class="small muted" style="margin:8px 0 0;padding-left:18px"></ul>
+  </div>
   <div class="dialog-actions">
     <button type="button" class="danger" id="detailDelete" hidden>Xóa</button>
     <button type="button" id="detailEdit" hidden>Sửa</button>
-    <button type="button" id="detailTrace">Xem cả trace</button>
+    <button type="button" id="detailTrace">Lọc theo trace</button>
+    <a class="button" id="detailTimeline" href="#">Dòng thời gian</a>
     <button type="button" class="primary" id="closeDetail">Đóng</button>
   </div>
 </dialog>
@@ -232,31 +258,35 @@ async function runQuery(reset=false) {
   if ($('queryLevel').value) params.set('level',$('queryLevel').value);
   if ($('querySource').value) params.set('source',$('querySource').value);
   if (trace) params.set('trace_id',trace);
-  if ($('queryText').value) params.set('q',$('queryText').value.trim());
+  if ($('queryText').value) { params.set('q',$('queryText').value.trim()); params.set('match',$('matchMode').value); }
   if ($('hideAudit').checked) params.set('hide_audit','1');
+  if ($('openIncidents').checked) params.set('open_incidents','1');
   params.set('limit',$('queryLimit').value||'50');
   if (pageCursors[pageIndex]) params.set('cursor',pageCursors[pageIndex]);
   $('searchButton').disabled=true; setStatus('queryStatus','Đang tìm…');
   try {
     const result=await api('/api/events?'+params.toString());
     nextPageCursor=result.next_cursor; lastEvents=result.events;
-    setStatus('queryStatus',fmtInt(result.count)+' kết quả · '+result.took_ms.toLocaleString('vi-VN',{maximumFractionDigits:2})+' ms'+(trace?' · toàn bộ thời gian của trace':'')+(result.has_more?' · còn trang sau':''));
+    setStatus('queryStatus',fmtInt(result.count)+' kết quả · '+result.took_ms.toLocaleString('vi-VN',{maximumFractionDigits:2})+' ms'+(result.search_mode==='word-index'?' · dùng chỉ mục từ':result.search_mode==='substring'?' · quét chuỗi con':'')+(trace?' · toàn bộ thời gian của trace':'')+(result.has_more?' · còn trang sau':''));
+    if (result.events.length) tailCursor = tailCursor && tailCursor > result.events[0].id ? tailCursor : result.events[0].id;
     $('previousPage').disabled=pageIndex===0;
     $('nextPage').disabled=!result.has_more;
     if (!result.events.length) {
       $('events').innerHTML='<tr><td colspan="6" class="empty"><div class="empty-box">Không có sự kiện phù hợp. Thử chọn "Tất cả" ở khoảng thời gian hoặc bỏ bớt bộ lọc.</div></td></tr>';
       return;
     }
-    $('events').innerHTML=result.events.map((event,index)=>{
-      const trace=(event.fields||{}).trace_id||'';
-      const actions='<button type="button" class="ghost" data-detail="'+index+'">Chi tiết</button>';
-      return '<tr><td class="ts">'+esc(fmtClock(event.ts))+'<span>'+esc(fmtDay(event.ts))+'</span></td>'+
-        '<td class="lvl"><span class="pill '+esc(event.level)+'">'+esc(event.level)+'</span></td><td class="src">'+esc(event.source)+'</td><td class="trc">'+
-        (trace?'<button type="button" class="link" title="'+esc(trace)+'" data-trace="'+esc(trace)+'">'+esc(trace)+'</button>':'<span class="muted">—</span>')+
-        '</td><td class="msg">'+esc(event.msg)+'</td><td class="actions">'+actions+'</td></tr>';
-    }).join('');
+    $('events').innerHTML=result.events.map((event,index)=>rowHtml(event,index)).join('');
   } catch(error) { setStatus('queryStatus',error.message,'error'); }
   finally { $('searchButton').disabled=false; }
+}
+function rowHtml(event,index,flash){
+  const trace=(event.fields||{}).trace_id||'';
+  const actions='<button type="button" class="ghost" data-detail="'+index+'">Chi tiết</button>';
+  const inc=event.incident?' <span class="pill inc-'+esc(event.incident.status)+'" title="Trạng thái sự cố">'+esc(event.incident.label)+'</span>':'';
+  return '<tr'+(flash?' class="flash"':'')+'><td class="ts">'+esc(fmtClock(event.ts))+'<span>'+esc(fmtDay(event.ts))+'</span></td>'+
+    '<td class="lvl"><span class="pill '+esc(event.level)+'">'+esc(event.level)+'</span></td><td class="src">'+esc(event.source)+'</td><td class="trc">'+
+    (trace?'<a class="link button" style="height:auto;border:0;padding:0" title="Mở dòng thời gian của '+esc(trace)+'" href="/trace/'+encodeURIComponent(trace)+'">'+esc(trace)+'</a>':'<span class="muted">—</span>')+
+    '</td><td class="msg">'+esc(event.msg)+inc+'</td><td class="actions">'+actions+'</td></tr>';
 }
 function showTrace(trace){ $('queryTrace').value=trace; if($('detailDialog').open)$('detailDialog').close(); runQuery(true); }
 function showDetail(event){
@@ -265,6 +295,8 @@ function showDetail(event){
     '<dt>Fields</dt><dd><pre>'+esc(JSON.stringify(event.fields||{},null,2))+'</pre></dd>';
   const trace=(event.fields||{}).trace_id;
   $('detailTrace').hidden=!trace; $('detailTrace').dataset.trace=trace||'';
+  $('detailTimeline').hidden=!trace; $('detailTimeline').href=trace?'/trace/'+encodeURIComponent(trace):'#';
+  showIncident(event);
   // Sua/xoa nam trong hop thoai: audit he thong khong sua hay xoa duoc.
   const writable=canWrite&&!isAudit(event);
   $('detailEdit').hidden=!writable; $('detailDelete').hidden=!writable;
@@ -277,6 +309,97 @@ $('events').addEventListener('click',event=>{
   if(button.dataset.detail!==undefined)showDetail(lastEvents[Number(button.dataset.detail)]);
 });
 $('detailTrace').addEventListener('click',()=>showTrace($('detailTrace').dataset.trace));
+let detailEvent=null;
+const incidentLabels={new:'Mới',in_progress:'Đang xử lý',resolved:'Đã xử lý'};
+async function showIncident(event){
+  detailEvent=event;
+  const box=$('incidentBox');
+  if(!event.incident){box.hidden=true;return;}
+  box.hidden=false;
+  try{
+    const r=await api('/api/incidents/'+event.id);
+    $('incidentPill').className='pill inc-'+r.status; $('incidentPill').textContent=r.label;
+    if($('incidentStatus')){$('incidentStatus').value=r.status;$('incidentNote').value='';setStatus('incidentMsg','');}
+    $('incidentHistory').innerHTML=(r.history||[]).slice().reverse().map(h=>'<li>'+esc(fmtTime(h.ts))+' · '+esc(h.by||'?')+': '+esc(incidentLabels[h.from])+' → '+esc(incidentLabels[h.to])+(h.note?' · '+esc(h.note):'')+'</li>').join('');
+  }catch(error){$('incidentHistory').textContent=error.message;}
+}
+if($('incidentSave')){
+  $('incidentSave').addEventListener('click',async()=>{
+    const note=$('incidentNote').value.trim();
+    try{
+      await api('/api/incidents/'+detailEvent.id,{method:'PUT',body:JSON.stringify(note?{status:$('incidentStatus').value,note:note}:{status:$('incidentStatus').value})});
+      setStatus('incidentMsg','Đã cập nhật trạng thái','success'); detailEvent.incident={status:$('incidentStatus').value}; await showIncident(detailEvent); runQuery();
+    }catch(error){setStatus('incidentMsg',error.message,'error');}
+  });
+}
+// ---- live tail (CN5) ----
+let tailTimer=null, tailCursor=null;
+function currentParams(){
+  const params=new URLSearchParams();
+  const trace=$('queryTrace').value.trim();
+  if ($('queryLevel').value) params.set('level',$('queryLevel').value);
+  if ($('querySource').value) params.set('source',$('querySource').value);
+  if (trace) params.set('trace_id',trace);
+  if ($('queryText').value) { params.set('q',$('queryText').value.trim()); params.set('match',$('matchMode').value); }
+  if ($('hideAudit').checked) params.set('hide_audit','1');
+  if ($('openIncidents').checked) params.set('open_incidents','1');
+  return params;
+}
+async function tailOnce(){
+  const params=currentParams();
+  if(tailCursor) params.set('after',tailCursor);
+  const r=await api('/api/events/tail?'+params.toString());
+  tailCursor=r.last;
+  if(!r.events.length) return;
+  const empty=$('events').querySelector('td.empty'); if(empty) $('events').innerHTML='';
+  r.events.forEach(event=>{ lastEvents.push(event); $('events').insertAdjacentHTML('afterbegin',rowHtml(event,lastEvents.length-1,true)); });
+  const rows=$('events').querySelectorAll('tr'); for(let i=Number($('queryLimit').value||50);i<rows.length;i++) rows[i].remove();
+  setStatus('queryStatus','Theo dõi trực tiếp · vừa nhận '+fmtInt(r.events.length)+' sự kiện lúc '+fmtClock(Date.now()));
+}
+$('tailButton').addEventListener('click',async()=>{
+  if(tailTimer){clearInterval(tailTimer);tailTimer=null;$('tailButton').setAttribute('aria-pressed','false');$('tailButton').textContent='Theo dõi trực tiếp';$('tailButton').classList.remove('primary');return;}
+  $('tailButton').setAttribute('aria-pressed','true');$('tailButton').textContent='Dừng theo dõi';$('tailButton').classList.add('primary');
+  try{ if(!tailCursor){const r=await api('/api/events/tail');tailCursor=r.last;} await tailOnce(); }catch(error){setStatus('queryStatus',error.message,'error');}
+  tailTimer=setInterval(()=>tailOnce().catch(error=>setStatus('queryStatus',error.message,'error')),2500);
+});
+// ---- bộ lọc đã lưu (CN9) + CSV (CN10) ----
+let savedFilters=[];
+async function loadFilters(){
+  const r=await api('/api/filters'); savedFilters=r.filters;
+  $('savedFilters').innerHTML='<option value="">'+(savedFilters.length?'Chọn bộ lọc…':'Chưa có bộ lọc')+'</option>'+savedFilters.map((f,i)=>'<option value="'+i+'">'+esc(f.name)+'</option>').join('');
+  $('deleteFilter').disabled=true;
+}
+function filterFromForm(){
+  const f={trace_id:$('queryTrace').value.trim(),q:$('queryText').value.trim(),match:$('matchMode').value,last_minutes:$('lastMinutes').value,
+    level:$('queryLevel').value,source:$('querySource').value,limit:$('queryLimit').value,hide_audit:$('hideAudit').checked?'1':'0',open_incidents:$('openIncidents').checked?'1':'0'};
+  Object.keys(f).forEach(k=>{if(f[k]==='')delete f[k];}); return f;
+}
+$('savedFilters').addEventListener('change',()=>{
+  const i=$('savedFilters').value; $('deleteFilter').disabled=i==='';
+  if(i==='')return; const f=savedFilters[Number(i)].filter;
+  $('queryTrace').value=f.trace_id||''; $('queryText').value=f.q||''; $('matchMode').value=f.match||'word'; $('lastMinutes').value=f.last_minutes||'';
+  $('queryLevel').value=f.level||''; if(f.source&&![...$('querySource').options].some(o=>o.value===f.source))$('querySource').insertAdjacentHTML('beforeend','<option value="'+esc(f.source)+'">'+esc(f.source)+'</option>');
+  $('querySource').value=f.source||''; $('queryLimit').value=f.limit||'50'; $('hideAudit').checked=f.hide_audit!=='0'; $('openIncidents').checked=f.open_incidents==='1';
+  runQuery(true);
+});
+$('saveFilter').addEventListener('click',async()=>{
+  const name=prompt('Tên bộ lọc (vd Lỗi thanh toán hôm nay):'); if(name===null)return;
+  try{await api('/api/filters',{method:'POST',body:JSON.stringify({name:name,filter:filterFromForm()})});setStatus('filterStatus','Đã lưu bộ lọc "'+name.trim()+'"','success');await loadFilters();}
+  catch(error){setStatus('filterStatus',error.message,'error');}
+});
+$('deleteFilter').addEventListener('click',async()=>{
+  const i=$('savedFilters').value; if(i==='')return; const f=savedFilters[Number(i)];
+  if(!confirm('Xóa bộ lọc "'+f.name+'"?'))return;
+  try{await api('/api/filters/'+encodeURIComponent(f.name),{method:'DELETE'});setStatus('filterStatus','Đã xóa bộ lọc','success');await loadFilters();}
+  catch(error){setStatus('filterStatus',error.message,'error');}
+});
+$('exportCsv').addEventListener('click',()=>{
+  const params=currentParams(); const trace=$('queryTrace').value.trim();
+  if($('lastMinutes').value&&!trace) params.set('last_minutes',$('lastMinutes').value);
+  location.href='/api/export.csv?'+params.toString();
+});
+loadFilters().catch(error=>setStatus('filterStatus',error.message,'error'));
+LS.alertBanner('alertBanner'); setInterval(()=>LS.alertBanner('alertBanner'),60000);
 $('closeDetail').addEventListener('click',()=>$('detailDialog').close());
 async function refresh(){await loadStats();await runQuery(true);}
 $('refreshButton').addEventListener('click',()=>refresh().catch(error=>setStatus('queryStatus',error.message,'error')));

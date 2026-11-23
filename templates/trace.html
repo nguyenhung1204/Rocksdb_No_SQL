@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% set active_page = 'events' %}
+{% block title %}Trace {{ trace_id }} · LogStore{% endblock %}
+{% block head %}
+<style>
+  .timeline { list-style:none; margin:0; padding:0 0 0 8px; position:relative }
+  .timeline::before { content:""; position:absolute; left:15px; top:8px; bottom:8px; width:2px; background:var(--border) }
+  .step { position:relative; display:grid; grid-template-columns:32px 1fr; gap:12px; padding:0 0 18px }
+  .dot { width:16px; height:16px; border-radius:50%; margin-top:2px; background:#fff; border:3px solid var(--accent); position:relative; z-index:1; justify-self:center }
+  .step.bad .dot { border-color:var(--negative); background:var(--negative) }
+  .step.warn .dot { border-color:#e0a800 }
+  .step-card { border:1px solid var(--border); border-radius:var(--radius-card); padding:10px 14px; display:grid; gap:4px }
+  .step.bad .step-card { border-color:#efb7b7; background:#fff7f6 }
+  .step-head { display:flex; gap:10px; align-items:center; flex-wrap:wrap }
+  .gap { color:var(--muted); font-size:var(--fs-small); margin:-10px 0 8px 44px }
+  .offset { margin-left:auto; color:var(--muted); font-size:var(--fs-small); font-variant-numeric:tabular-nums }
+</style>
+{% endblock %}
+{% macro dur(ms) -%}
+{%- if ms < 1000 -%}{{ ms }} ms{%- elif ms < 60000 -%}{{ '%.1f'|format(ms / 1000) }} giây{%- elif ms < 3600000 -%}{{ (ms // 60000) }} phút {{ ((ms % 60000) // 1000) }} giây{%- else -%}{{ (ms // 3600000) }} giờ {{ ((ms % 3600000) // 60000) }} phút{%- endif -%}
+{%- endmacro %}
+{% block content %}
+<main class="page">
+  <header class="titlerow">
+    <div>
+      <h1>Trace <span class="mono" style="font-size:20px">{{ trace_id }}</span></h1>
+      {% if steps %}
+      <p class="subline"><strong>{{ steps|length }} bước</strong> qua {{ sources|length }} nguồn · tổng thời gian <strong>{{ dur(total_ms) }}</strong>{% if errors %} · <span class="error">{{ errors }} bước lỗi</span>{% endif %}</p>
+      {% else %}
+      <p class="subline">Không tìm thấy trace này trong cơ sở dữ liệu.</p>
+      {% endif %}
+    </div>
+    <div class="titleactions"><a class="button" href="/">← Về trang Sự kiện</a></div>
+  </header>
+  {% if not steps %}
+  <div class="empty-box">Không tìm thấy trace "<span class="mono">{{ trace_id }}</span>". Kiểm tra lại mã trace hoặc tra cứu trên trang Sự kiện.</div>
+  {% else %}
+  <section class="panel" aria-labelledby="tlTitle">
+    <div class="panel-head"><h2 id="tlTitle">Dòng thời gian</h2><span class="small muted">đọc từ chỉ mục idx_trace</span></div>
+    <div class="panel-body">
+      <ol class="timeline">
+      {% for s in steps %}
+        {% if not loop.first %}<li class="gap">+ {{ dur(s.gap_ms) }}</li>{% endif %}
+        <li class="step {{ 'bad' if s.level in ['ERROR','FATAL'] else ('warn' if s.level == 'WARN' else '') }}">
+          <span class="dot" aria-hidden="true"></span>
+          <div class="step-card">
+            <div class="step-head">
+              <span class="muted small num">Bước {{ loop.index }}</span>
+              <span class="pill {{ s.level }}">{{ s.level }}</span>
+              <strong class="mono">{{ s.source }}</strong>
+              <span class="offset">{{ s.time_text }} · T+{{ dur(s.offset_ms) }}</span>
+            </div>
+            <div>{{ s.msg }}</div>
+            {% set extra = s.fields | dictsort | rejectattr('0', 'equalto', 'trace_id') | list %}
+            {% if extra %}<div class="small muted mono">{% for k, v in extra %}{{ k }}={{ v }}{% if not loop.last %} · {% endif %}{% endfor %}</div>{% endif %}
+          </div>
+        </li>
+      {% endfor %}
+      </ol>
+    </div>
+  </section>
+  {% endif %}
+</main>
+{% endblock %}

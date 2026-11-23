@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% set active_page = 'alerts' %}
+{% block title %}Cảnh báo · LogStore{% endblock %}
+{% block content %}
+<main class="page">
+  <header class="titlerow">
+    <div>
+      <h1>Cảnh báo</h1>
+      <p class="subline" id="subline">Quy tắc được đánh giá tự động mỗi phút bởi tác vụ nền.</p>
+    </div>
+    {% if user.role == 'admin' %}<div class="titleactions"><button type="button" id="checkNow">Kiểm tra ngay</button></div>{% endif %}
+  </header>
+  <p id="pageStatus" class="status small" role="status"></p>
+  <div id="alertBanner" class="banner" hidden></div>
+  <div class="workspace">
+    <section class="panel" aria-labelledby="rulesTitle">
+      <div class="panel-head"><h2 id="rulesTitle">Quy tắc</h2></div>
+      <div class="table-wrap" style="margin-top:12px">
+        <table style="min-width:720px">
+          <thead><tr><th>Tên</th><th>Nguồn</th><th>Mức tối thiểu</th><th class="num">Ngưỡng</th><th class="num">Cửa sổ</th><th>Trạng thái</th><th>Lần báo gần nhất</th><th></th></tr></thead>
+          <tbody id="rules"><tr><td colspan="8" class="empty muted">Đang tải…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="panel-head" style="padding-top:20px"><h2>Cảnh báo đã phát sinh (24 giờ)</h2></div>
+      <div class="table-wrap" style="margin-top:12px">
+        <table style="min-width:640px">
+          <thead><tr><th>Thời điểm</th><th>Quy tắc</th><th class="num">Số sự kiện</th><th>Nội dung</th></tr></thead>
+          <tbody id="fired"><tr><td colspan="4" class="empty muted">Đang tải…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+    <div class="rail">
+      {% if user.role == 'admin' %}
+      <section class="panel" aria-labelledby="formTitle">
+        <div class="panel-head"><h2 id="formTitle">Thêm quy tắc</h2></div>
+        <form id="ruleForm" class="panel-body stack">
+          <input type="hidden" id="ruleId">
+          <label>Tên quy tắc<input id="ruleName" maxlength="80" required placeholder="Lỗi thanh toán tăng đột biến"></label>
+          <label>Nguồn (để trống = mọi nguồn)<input id="ruleSource" maxlength="256" placeholder="payment-service" list="sourceList"></label>
+          <datalist id="sourceList"></datalist>
+          <div class="fields">
+            <label style="flex:1 1 100px">Mức tối thiểu<select id="ruleLevel">{% for level in levels %}<option {{ 'selected' if level == 'ERROR' }}>{{ level }}</option>{% endfor %}</select></label>
+            <label style="flex:1 1 80px">Ngưỡng<input id="ruleThreshold" type="number" min="1" value="5" required style="width:100%"></label>
+            <label style="flex:1 1 80px">Cửa sổ (phút)<input id="ruleWindow" type="number" min="1" value="5" required style="width:100%"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="ruleEnabled" checked>Bật quy tắc</label>
+          <div style="display:flex;gap:8px"><button type="submit" class="primary" id="saveRule">Lưu quy tắc</button><button type="button" id="cancelEdit" hidden>Hủy sửa</button></div>
+          <div id="formStatus" class="status small" role="status"></div>
+        </form>
+      </section>
+      {% endif %}
+      <section class="panel" aria-labelledby="howTitle">
+        <div class="panel-head"><h2 id="howTitle">Cách hoạt động</h2></div>
+        <div class="panel-body">
+          <p class="hint">Mỗi quy tắc đếm số sự kiện có mức từ "mức tối thiểu" trở lên trong cửa sổ thời gian gần nhất (dùng chỉ mục <code>idx_level</code> hoặc <code>idx_source</code>). Khi số đếm đạt ngưỡng, hệ thống ghi một sự kiện WARN của nguồn <code>alert-engine</code> và không báo lại quy tắc đó trong cùng cửa sổ.</p>
+          <p class="hint">Quy tắc được lưu trong column family <code>rules</code>.</p>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const {api, esc, fmtInt, status} = LS;
+  const $ = id => document.getElementById(id);
+  const isAdmin = {{ (user.role == 'admin')|tojson }};
+  let rules = [];
+  async function loadRules() {
+    const r = await api('/api/alerts/rules'); rules = r.rules;
+    $('rules').innerHTML = rules.length ? rules.map((rule, i) => '<tr><td style="min-width:170px">'+esc(rule.name)+'</td><td class="mono">'+(rule.source?esc(rule.source):'<span class="muted">mọi nguồn</span>')+'</td><td style="white-space:nowrap"><span class="pill '+esc(rule.min_level)+'">'+esc(rule.min_level)+'</span> trở lên</td>'+
+      '<td class="num">'+fmtInt(rule.threshold)+'</td><td class="num" style="white-space:nowrap">'+fmtInt(rule.window_minutes)+' phút</td><td>'+(rule.enabled?'<span class="pill ok">Đang bật</span>':'<span class="pill">Đã tắt</span>')+'</td>'+
+      '<td class="small">'+(rule.last_fired_ms?esc(new Date(rule.last_fired_ms).toLocaleString('vi-VN'))+'<span class="sub">'+fmtInt(rule.last_count||0)+' sự kiện</span>':'<span class="muted">chưa</span>')+'</td>'+
+      '<td class="actions">'+(isAdmin?'<button type="button" class="ghost" data-edit="'+i+'">Sửa</button><button type="button" class="ghost" data-toggle="'+i+'">'+(rule.enabled?'Tắt':'Bật')+'</button><button type="button" class="ghost danger" data-delete="'+i+'">Xóa</button>':'')+'</td></tr>').join('') :
+      '<tr><td colspan="8" class="empty"><div class="empty-box">Chưa có quy tắc nào.</div></td></tr>';
+  }
+  async function loadFired() {
+    const r = await api('/api/alerts/active?minutes=1440');
+    $('fired').innerHTML = r.alerts.length ? r.alerts.map(a => '<tr><td class="ts">'+esc(new Date(a.ts).toLocaleTimeString('vi-VN'))+'<span>'+esc(new Date(a.ts).toLocaleDateString('vi-VN'))+'</span></td><td>'+esc((a.fields||{}).rule)+'</td><td class="num">'+fmtInt((a.fields||{}).count||0)+'</td><td>'+esc(a.msg)+'</td></tr>').join('') :
+      '<tr><td colspan="4" class="empty"><div class="empty-box">Chưa có cảnh báo nào trong 24 giờ qua.</div></td></tr>';
+    LS.alertBanner('alertBanner');
+  }
+  async function loadAll() { await loadRules(); await loadFired(); }
+  if (isAdmin) {
+    api('/api/stats').then(s => { $('sourceList').innerHTML = s.sources.map(x => '<option value="'+esc(x)+'">').join(''); }).catch(() => {});
+    function resetForm() { $('ruleId').value=''; $('ruleForm').reset(); $('formTitle').textContent='Thêm quy tắc'; $('cancelEdit').hidden=true; }
+    $('ruleForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const body = {name:$('ruleName').value, source:$('ruleSource').value.trim(), min_level:$('ruleLevel').value,
+        threshold:Number($('ruleThreshold').value), window_minutes:Number($('ruleWindow').value), enabled:$('ruleEnabled').checked};
+      try {
+        const id = $('ruleId').value;
+        await api('/api/alerts/rules' + (id ? '/' + id : ''), {method: id ? 'PUT' : 'POST', body: JSON.stringify(body)});
+        status('formStatus', id ? 'Đã cập nhật quy tắc' : 'Đã thêm quy tắc', 'success'); resetForm(); await loadRules();
+      } catch (error) { status('formStatus', error.message, 'error'); }
+    });
+    $('cancelEdit').addEventListener('click', resetForm);
+    $('rules').addEventListener('click', async e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.edit !== undefined) {
+        const r = rules[Number(b.dataset.edit)];
+        $('ruleId').value=r.id; $('ruleName').value=r.name; $('ruleSource').value=r.source||''; $('ruleLevel').value=r.min_level;
+        $('ruleThreshold').value=r.threshold; $('ruleWindow').value=r.window_minutes; $('ruleEnabled').checked=r.enabled;
+        $('formTitle').textContent='Sửa quy tắc'; $('cancelEdit').hidden=false; $('ruleName').focus();
+      }
+      try {
+        if (b.dataset.toggle !== undefined) { const r = rules[Number(b.dataset.toggle)]; await api('/api/alerts/rules/'+r.id, {method:'PUT', body: JSON.stringify({enabled: !r.enabled})}); await loadRules(); }
+        if (b.dataset.delete !== undefined) { const r = rules[Number(b.dataset.delete)]; if (!confirm('Xóa quy tắc "'+r.name+'"?')) return; await api('/api/alerts/rules/'+r.id, {method:'DELETE'}); await loadRules(); }
+      } catch (error) { status('pageStatus', error.message, 'error'); }
+    });
+    $('checkNow').addEventListener('click', async () => {
+      try { const r = await api('/api/alerts/check', {method:'POST'});
+        status('pageStatus', r.fired.length ? 'Phát sinh ' + r.fired.length + ' cảnh báo: ' + r.fired.map(f => f.rule + ' (' + f.count + ')').join(', ') : 'Đã kiểm tra: không có quy tắc nào vượt ngưỡng (hoặc đã báo trong cửa sổ hiện tại).', r.fired.length ? 'error' : 'success');
+        await loadAll(); } catch (error) { status('pageStatus', error.message, 'error'); }
+    });
+  }
+  loadAll().catch(error => status('pageStatus', error.message, 'error'));
+})();
+</script>
+{% endblock %}

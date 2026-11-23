@@ -213,6 +213,19 @@ def create_app(db_path=None, backup_path=None, secret_key=None):
             "api.create_backup": "backup.create",
             "api.restore_backup": "backup.restore",
             "api.ingest": "event.ingest",
+            "features.rocksdb_flush": "rocksdb.flush",
+            "features.rocksdb_compact": "rocksdb.compact",
+            "features.rules_create": "alert_rule.create",
+            "features.rules_update": "alert_rule.update",
+            "features.rules_delete": "alert_rule.delete",
+            "features.alerts_check": "alert.check",
+            "features.tokens_create": "token.create",
+            "features.tokens_revoke": "token.revoke",
+            "features.maintenance_update": "maintenance.update",
+            "features.maintenance_run": "maintenance.run",
+            "features.filters_create": "filter.create",
+            "features.filters_delete": "filter.delete",
+            "features.incidents_update": "incident.update",
         }
         explicit = getattr(g, "audit_event", None)
         if explicit is not None:
@@ -223,7 +236,7 @@ def create_app(db_path=None, backup_path=None, secret_key=None):
             if request.endpoint in EXPLICIT_AUDIT_ENDPOINTS or not action or not 200 <= response.status_code < 400:
                 return response
             actor = getattr(g, "audit_actor", None) or session.get("username") or "anonymous"
-            target = next(iter((request.view_args or {}).values()), None)
+            target = getattr(g, "audit_target", None) or next(iter((request.view_args or {}).values()), None)
             status = response.status_code
         try:
             app.extensions["logstore"].put_audit(actor, action, target, status)
@@ -272,7 +285,9 @@ def create_app(db_path=None, backup_path=None, secret_key=None):
 
     from .auth import auth_bp
     from .api import api_bp
+    from .features import features_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(api_bp)
+    app.register_blueprint(features_bp)
     return app

@@ -13,13 +13,11 @@ import re
 
 from flask import Blueprint, Response, current_app, g, jsonify, render_template, request, session, stream_with_context
 
-from logstore import LEVELS, LogStore
+from logstore import LogStore
 from logstore.demo import seed_demo as seed_demo_data
 from logstore.gen import generate
-from logstore.store import (AUDIT_SOURCE, MAX_KEY_FIELD_LENGTH, MAX_TS_MS, IdempotencyConflict,
-                            is_internal_audit_event)
+from logstore.store import AUDIT_SOURCE, MAX_TS_MS, IdempotencyConflict, is_internal_audit_event
 from .auth import current_user, login_required, roles_required
-from .maintenance import prune_checkpoints
 
 
 api_bp = Blueprint("api", __name__)
@@ -118,42 +116,22 @@ def events():
         ids = store.put_many(batch)
         return jsonify({"written": len(ids), "ids": [event_id.hex() for event_id in ids]}), 201
 
-    last_minutes = _query_integer("last_minutes")
-    start, end = _query_integer("start"), _query_integer("end")
-    if last_minutes is not None:
-        if last_minutes <= 0 or last_minutes > 24 * 3650 * 60:
-            raise ValueError("last_minutes phải lớn hơn 0 và không quá 10 năm")
-        end = int(time.time() * 1000)
-        start = end - last_minutes * 60_000
-    if any(value is not None and not 0 <= value <= MAX_TS_MS for value in (start, end)):
-        raise ValueError("start và end phải trong khoảng 0-%d" % MAX_TS_MS)
-    if start is not None and end is not None and end < start:
-        raise ValueError("end phải lớn hơn hoặc bằng start")
-    level = request.args.get("level") or None
-    if level:
-        level = level.upper()
-        if level not in LEVELS:
-            raise ValueError("level phải thuộc %s" % LEVELS)
+    from .features import annotate_incidents, event_filters
+    filters = event_filters()
     limit = _query_integer("limit", 100)
     if limit < 0 or limit > 1000:
         raise ValueError("limit phải trong khoảng 0-1000")
-    source, trace_id, contains = (request.args.get(key) or None for key in ("source", "trace_id", "q"))
-    if any(value and len(value) > MAX_KEY_FIELD_LENGTH for value in (source, trace_id)):
-        raise ValueError("source và trace_id tối đa %d ký tự" % MAX_KEY_FIELD_LENGTH)
-    exclude_audit = request.args.get("hide_audit") in {"1", "true"}
-    if contains and len(contains) > 500:
-        raise ValueError("q tối đa 500 ký tự")
     started = time.perf_counter()
     cursor_value = request.args.get("cursor")
     cursor = _event_key(cursor_value) if cursor_value else None
-    rows = store.query(start_ms=start, end_ms=end, level=level, source=source,
-                       trace_id=trace_id, contains=contains, limit=limit + (1 if limit else 0),
-                       before_id=cursor, exclude_audit=exclude_audit)
+    rows = store.query(limit=limit + (1 if limit else 0), before_id=cursor, **filters)
     has_more = bool(limit and len(rows) > limit)
     if has_more:
         rows = rows[:limit]
     elapsed_ms = round((time.perf_counter() - started) * 1000, 3)
-    return jsonify({"count": len(rows), "took_ms": elapsed_ms, "events": rows,
+    annotate_incidents(store, rows)
+    search_mode = "word-index" if filters["word"] else ("substring" if filters["contains"] else None)
+    return jsonify({"count": len(rows), "took_ms": elapsed_ms, "events": rows, "search_mode": search_mode,
                     "has_more": has_more,
                     "next_cursor": rows[-1]["id"] if has_more and rows else None})
 
@@ -163,13 +141,16 @@ def ingest():
     supplied = request.headers.get("Authorization", "")
     candidate = supplied[7:] if supplied.startswith("Bearer ") else ""
     producer_id = None
+    stored_token = _store().resolve_token(candidate)
+    if stored_token is not None:
+        token_id, producer_id = stored_token
     configured_tokens = current_app.config.get("INGEST_TOKENS") or {}
     for configured_producer, configured_token in configured_tokens.items():
         token_matches = hmac.compare_digest(candidate.encode("utf-8"), configured_token.encode("utf-8"))
-        if token_matches:
+        if token_matches and stored_token is None:
             producer_id = configured_producer
     legacy_token = current_app.config.get("INGEST_TOKEN")
-    if not configured_tokens and isinstance(legacy_token, str) and legacy_token.strip():
+    if producer_id is None and not configured_tokens and isinstance(legacy_token, str) and legacy_token.strip():
         if hmac.compare_digest(candidate.encode("utf-8"), legacy_token.encode("utf-8")):
             producer_id = "legacy"
     if producer_id is None:
@@ -191,6 +172,8 @@ def ingest():
         ids, written = _store().put_ingested_many(batch, producer_id, source_event_ids)
     except IdempotencyConflict as error:
         return jsonify({"error": str(error)}), 409
+    if stored_token is not None:
+        _store().record_token_use(stored_token[0], written)
     return jsonify({"written": written, "duplicates": len(ids) - written,
                     "ids": [event_id.hex() for event_id in ids]}), 201
 
@@ -443,18 +426,9 @@ def list_backups():
 @api_bp.post("/api/backup")
 @roles_required("admin", "operator")
 def create_backup():
-    root = Path(current_app.config["BACKUP_PATH"])
-    name = "backup-%s-%s" % (datetime.now().strftime("%Y%m%d-%H%M%S"), secrets.token_hex(4))
-    target = root / name
-    store = _store()
-    store.flush()
-    store.backup(str(target))
-    keep_count = current_app.config.get("BACKUP_RETENTION_COUNT", 0)
-    if keep_count:
-        try:
-            prune_checkpoints(root, keep_count, newest_path=target)
-        except Exception:
-            current_app.logger.warning("Checkpoint rotation failed after backup %s was created", name, exc_info=True)
+    from .maintenance import create_checkpoint
+    name, _removed = create_checkpoint(current_app, _store(), keep=current_app.config.get("BACKUP_RETENTION_COUNT", 0))
+    target = Path(current_app.config["BACKUP_PATH"]) / name
     return jsonify({"name": name, "path": str(target)}), 201
 
 

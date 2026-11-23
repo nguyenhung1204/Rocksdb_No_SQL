@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% set active_page = 'rocksdb' %}
+{% block title %}Quản trị RocksDB · LogStore{% endblock %}
+{% block content %}
+<main class="page">
+  <header class="titlerow">
+    <div>
+      <h1>Quản trị RocksDB</h1>
+      <p class="subline" id="summary">Đang đọc thuộc tính RocksDB…</p>
+    </div>
+    <div class="titleactions">
+      <label style="flex-direction:row;align-items:center;gap:8px">Phạm vi
+        <select id="cfTarget"><option value="">Tất cả column family</option>{% for name in cf_names %}<option>{{ name }}</option>{% endfor %}</select>
+      </label>
+      <button type="button" id="flushButton">Flush memtable</button>
+      <button type="button" class="primary" id="compactButton">Compact</button>
+    </div>
+  </header>
+  <p id="actionStatus" class="status small" role="status"></p>
+
+  <section class="kpis" id="kpis" aria-label="Tổng quan RocksDB"></section>
+
+  <section class="panel" aria-labelledby="cfTitle">
+    <div class="panel-head"><h2 id="cfTitle">Column family</h2><span class="small muted">số liệu từ get_property</span></div>
+    <div class="table-wrap" style="margin-top:12px">
+      <table style="min-width:900px">
+        <thead><tr><th>Column family</th><th class="num">Số khóa (ước tính)</th><th class="num">SST trên đĩa</th><th class="num">Dữ liệu sống</th><th class="num">Memtable</th><th class="num">Mục trong memtable</th>
+          <th class="num">L0</th><th class="num">L1</th><th class="num">L2</th><th class="num">L3</th><th class="num">L4</th><th class="num">L5</th><th class="num">L6</th></tr></thead>
+        <tbody id="cfRows"><tr><td colspan="13" class="empty muted">Đang tải…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="grid2">
+    <section class="panel" aria-labelledby="optTitle">
+      <div class="panel-head"><h2 id="optTitle">Tùy chọn đang dùng</h2></div>
+      <div class="panel-body"><dl class="kv" id="options"></dl></div>
+    </section>
+    <section class="panel" aria-labelledby="lastTitle">
+      <div class="panel-head"><h2 id="lastTitle">Kết quả thao tác gần nhất</h2></div>
+      <div class="panel-body">
+        <p class="hint">Flush đẩy memtable xuống đĩa thành tệp SST ở L0. Compact gộp các tệp SST xuống tầng dưới và dọn các bản ghi đã xóa (tombstone).</p>
+        <div id="lastAction" class="hint">Chưa có thao tác nào trong phiên này.</div>
+      </div>
+    </section>
+  </div>
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const {api, esc, fmtInt, fmtBytes, status} = LS;
+  const $ = id => document.getElementById(id);
+  const optionLabels = {compression:'Nén dữ liệu', bloom_filter_bits_per_key:'Bloom filter (bit/khóa)', block_cache_bytes:'Block cache',
+    write_buffer_bytes:'Write buffer (memtable)', max_write_buffer_number:'Số memtable tối đa', max_background_jobs:'Tác vụ nền tối đa'};
+  function kpi(label, value, note) { return '<div class="kpi"><div class="label">'+label+'</div><div class="value">'+esc(value)+'</div>'+(note?'<div class="note">'+note+'</div>':'')+'</div>'; }
+  async function load() {
+    const info = await api('/api/admin/rocksdb');
+    const rows = Object.entries(info.column_families);
+    const totalKeys = rows.reduce((a, [, cf]) => a + cf.estimate_num_keys, 0);
+    const totalSst = rows.reduce((a, [, cf]) => a + cf.sst_size_bytes, 0);
+    const totalMem = rows.reduce((a, [, cf]) => a + cf.memtable_bytes, 0);
+    const l0 = rows.reduce((a, [, cf]) => a + cf.files_per_level[0], 0);
+    $('summary').textContent = rows.length + ' column family · ' + fmtInt(info.sst_files) + ' tệp SST đang sống · ' + info.path;
+    $('kpis').innerHTML = kpi('Tổng số khóa (ước tính)', fmtInt(totalKeys)) + kpi('Dung lượng SST', fmtBytes(totalSst)) +
+      kpi('Memtable', fmtBytes(totalMem), 'Block cache dùng ' + fmtBytes(info.block_cache_usage_bytes)) +
+      kpi('Tệp ở L0', fmtInt(l0), 'Sequence number ' + fmtInt(info.latest_sequence_number));
+    $('cfRows').innerHTML = rows.map(([name, cf]) => '<tr><td class="mono">'+esc(name)+'</td><td class="num">'+fmtInt(cf.estimate_num_keys)+'</td><td class="num">'+fmtBytes(cf.sst_size_bytes)+
+      '</td><td class="num">'+fmtBytes(cf.live_data_bytes)+'</td><td class="num">'+fmtBytes(cf.memtable_bytes)+'</td><td class="num">'+fmtInt(cf.memtable_entries)+'</td>'+
+      cf.files_per_level.map(n => '<td class="num'+(n?'':' muted')+'">'+fmtInt(n)+'</td>').join('')+'</tr>').join('');
+    $('options').innerHTML = Object.entries(info.options).map(([k, v]) => '<dt>'+esc(optionLabels[k]||k)+'</dt><dd>'+esc(/bytes/.test(k)?fmtBytes(v):v)+'</dd>').join('');
+  }
+  function describe(result) {
+    const lines = Object.keys(result.after).map(cf => {
+      const b = result.before[cf], a = result.after[cf];
+      return '<li><code>'+esc(cf)+'</code>: L0 '+fmtInt(b.files_per_level[0])+' → '+fmtInt(a.files_per_level[0])+' tệp · tổng SST '+
+        fmtInt(b.files_per_level.reduce((x,y)=>x+y,0))+' → '+fmtInt(a.files_per_level.reduce((x,y)=>x+y,0))+' tệp · memtable '+fmtBytes(b.memtable_bytes)+' → '+fmtBytes(a.memtable_bytes)+'</li>';
+    });
+    $('lastAction').innerHTML = '<strong>'+(result.action==='flush'?'Flush':'Compact')+'</strong> lúc '+new Date().toLocaleTimeString('vi-VN')+
+      (result.took_ms!==undefined?' · '+result.took_ms.toLocaleString('vi-VN')+' ms':'')+'<ul style="margin:8px 0 0;padding-left:18px">'+lines.join('')+'</ul>';
+  }
+  async function run(action) {
+    const cf = $('cfTarget').value;
+    $('flushButton').disabled = $('compactButton').disabled = true;
+    status('actionStatus', (action==='flush'?'Đang flush':'Đang compact')+'…');
+    try {
+      const result = await api('/api/admin/rocksdb/'+action, {method:'POST', body: JSON.stringify(cf ? {cf} : {})});
+      status('actionStatus', 'Đã '+(action==='flush'?'flush':'compact')+' '+result.column_families.length+' column family', 'success');
+      describe(result); await load();
+    } catch (error) { status('actionStatus', error.message, 'error'); }
+    finally { $('flushButton').disabled = $('compactButton').disabled = false; }
+  }
+  $('flushButton').addEventListener('click', () => run('flush'));
+  $('compactButton').addEventListener('click', () => run('compact'));
+  load().catch(error => status('actionStatus', error.message, 'error'));
+})();
+</script>
+{% endblock %}

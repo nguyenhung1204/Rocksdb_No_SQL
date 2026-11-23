@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% set active_page = 'config' %}
+{% block title %}Cấu hình bảo trì · LogStore{% endblock %}
+{% block content %}
+<main class="page">
+  <header class="titlerow">
+    <div>
+      <h1>Cấu hình bảo trì</h1>
+      <p class="subline">Sao lưu tự động bằng checkpoint và thời gian lưu giữ riêng cho từng mức log. Tác vụ nền kiểm tra mỗi phút.</p>
+    </div>
+  </header>
+  <p id="pageStatus" class="status small" role="status"></p>
+  <form id="configForm" class="grid2">
+    <section class="panel" aria-labelledby="backupTitle">
+      <div class="panel-head"><h2 id="backupTitle">Sao lưu tự động</h2></div>
+      <div class="panel-body stack">
+        <label class="check"><input type="checkbox" id="backupEnabled">Bật sao lưu tự động</label>
+        <div class="fields">
+          <label style="flex:1 1 140px">Chu kỳ (giờ)<input id="backupInterval" type="number" min="1" max="720" style="width:100%"></label>
+          <label style="flex:1 1 140px">Số bản giữ lại<input id="backupKeep" type="number" min="1" max="100" style="width:100%"></label>
+        </div>
+        <dl class="kv"><dt>Lần sao lưu gần nhất</dt><dd id="lastBackup">—</dd></dl>
+        <div><button type="button" id="runBackup">Sao lưu ngay</button></div>
+        <p class="hint">Bản sao lưu cũ vượt quá số lượng giữ lại sẽ tự được xóa sau mỗi lần sao lưu.</p>
+      </div>
+    </section>
+    <section class="panel" aria-labelledby="retTitle">
+      <div class="panel-head"><h2 id="retTitle">Lưu giữ theo mức</h2></div>
+      <div class="panel-body stack">
+        <label class="check"><input type="checkbox" id="retentionEnabled">Bật dọn dữ liệu theo mức (mỗi giờ)</label>
+        <div class="fields">
+          {% for level in levels %}
+          <label style="flex:1 1 96px"><span style="display:flex;gap:6px;align-items:center;white-space:nowrap"><span class="pill {{ level }}">{{ level }}</span>ngày</span><input id="days{{ level }}" type="number" min="1" max="3650" style="width:100%"></label>
+          {% endfor %}
+        </div>
+        <dl class="kv"><dt>Lần dọn gần nhất</dt><dd id="lastRetention">—</dd></dl>
+        <div><button type="button" class="danger" id="runRetention">Dọn ngay theo cấu hình</button></div>
+        <p class="hint">Dọn theo mức đi qua chỉ mục <code>idx_level</code>; bản ghi kiểm toán luôn được giữ lại và mọi bộ đếm được cập nhật trong cùng WriteBatch.</p>
+      </div>
+    </section>
+    <div style="grid-column:1/-1"><button type="submit" class="primary">Lưu cấu hình</button></div>
+  </form>
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const {api, esc, fmtInt, status} = LS;
+  const $ = id => document.getElementById(id);
+  const levels = {{ levels|list|tojson }};
+  const when = ms => ms ? new Date(ms).toLocaleString('vi-VN') : 'chưa có';
+  function fill(c) {
+    $('backupEnabled').checked = c.backup_enabled; $('backupInterval').value = c.backup_interval_hours; $('backupKeep').value = c.backup_keep;
+    $('retentionEnabled').checked = c.retention_enabled; levels.forEach(l => { $('days' + l).value = c.retention_days[l]; });
+    $('lastBackup').textContent = when(c.last_backup_ms); $('lastRetention').textContent = when(c.last_retention_ms);
+  }
+  async function load() { fill(await api('/api/admin/maintenance')); }
+  $('configForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const days = {}; levels.forEach(l => { days[l] = Number($('days' + l).value); });
+    try {
+      fill(await api('/api/admin/maintenance', {method:'PUT', body: JSON.stringify({backup_enabled:$('backupEnabled').checked, backup_interval_hours:Number($('backupInterval').value),
+        backup_keep:Number($('backupKeep').value), retention_enabled:$('retentionEnabled').checked, retention_days:days})}));
+      status('pageStatus', 'Đã lưu cấu hình', 'success');
+    } catch (error) { status('pageStatus', error.message, 'error'); }
+  });
+  $('runBackup').addEventListener('click', async () => {
+    try { const r = await api('/api/admin/maintenance/run', {method:'POST', body: JSON.stringify({action:'backup'})});
+      status('pageStatus', 'Đã tạo ' + r.name + (r.pruned ? ' · xóa ' + r.pruned + ' bản cũ' : ''), 'success'); await load(); }
+    catch (error) { status('pageStatus', error.message, 'error'); }
+  });
+  $('runRetention').addEventListener('click', async () => {
+    if (!confirm('Dọn dữ liệu cũ theo số ngày lưu giữ của từng mức? Thao tác không thể hoàn tác.')) return;
+    try { const r = await api('/api/admin/maintenance/run', {method:'POST', body: JSON.stringify({action:'retention'})});
+      status('pageStatus', 'Đã xóa ' + fmtInt(r.total_deleted) + ' sự kiện: ' + Object.entries(r.deleted).map(([l, n]) => l + ' ' + fmtInt(n)).join(' · '), 'success'); await load(); }
+    catch (error) { status('pageStatus', error.message, 'error'); }
+  });
+  load().catch(error => status('pageStatus', error.message, 'error'));
+})();
+</script>
+{% endblock %}

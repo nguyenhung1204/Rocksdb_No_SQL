@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% set active_page = 'keys' %}
+{% block title %}Trình duyệt khóa · LogStore{% endblock %}
+{% block content %}
+<main class="page">
+  <header class="titlerow">
+    <div>
+      <h1>Trình duyệt khóa</h1>
+      <p class="subline">Duyệt khóa thô của từng column family theo đúng thứ tự byte mà RocksDB lưu trên đĩa.</p>
+    </div>
+  </header>
+  <section class="panel" aria-labelledby="browseTitle">
+    <div class="panel-head"><h2 id="browseTitle">Bộ lọc</h2><span id="browseStatus" class="status small num" role="status"></span></div>
+    <div class="panel-body">
+      <form id="browseForm" class="fields">
+        <label>Column family<select id="cf">{% for name in cf_names %}<option>{{ name }}</option>{% endfor %}</select></label>
+        <label>Kiểu tiền tố<select id="prefixKind"><option value="text">Văn bản</option><option value="hex">Hex</option></select></label>
+        <label>Tiền tố<input id="prefix" class="w-trace" maxlength="512" placeholder="vd DEMO-ORDER-003 hoặc 03"></label>
+        <label>Bắt đầu sau khóa (hex)<input id="startHex" class="w-trace" maxlength="1024" placeholder="tùy chọn"></label>
+        <label>Số khóa<input id="limit" class="w-limit" type="number" value="50" min="1" max="500"></label>
+        <button type="submit" class="primary">Duyệt</button>
+      </form>
+      <p class="hint">Gợi ý: <code>idx_level</code> với tiền tố hex <code>03</code> là các lỗi ERROR; <code>idx_trace</code> với tiền tố <code>DEMO-ORDER-003</code> là một luồng đơn hàng. Bấm mã sự kiện để nhảy tới bản ghi chính trong <code>default</code>. Băm mật khẩu và băm token luôn được ẩn.</p>
+    </div>
+    <div class="table-wrap">
+      <table style="min-width:900px">
+        <thead><tr><th>#</th><th>Khóa (hex)</th><th>Giải mã</th><th>Giá trị</th><th class="num">Byte</th></tr></thead>
+        <tbody id="rows"><tr><td colspan="5" class="empty muted">Chọn column family rồi bấm Duyệt.</td></tr></tbody>
+      </table>
+    </div>
+    <div class="panel-body" style="display:flex;justify-content:flex-end;gap:8px">
+      <button type="button" id="prevPage" disabled>Trang trước</button>
+      <button type="button" id="nextPage" disabled>Trang tiếp</button>
+    </div>
+  </section>
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const {api, esc, fmtInt, fmtTime, status} = LS;
+  const $ = id => document.getElementById(id);
+  let page = null, offset = 0;
+  function hexOf(text) { return Array.from(new TextEncoder().encode(text)).map(b => b.toString(16).padStart(2, '0')).join(''); }
+  function decoded(row) {
+    const d = row.decoded || {};
+    const parts = [];
+    for (const [k, v] of Object.entries(d)) parts.push('<span class="muted">'+esc(k)+'</span> '+esc(k==='ts' ? fmtTime(v)+' ('+v+')' : v));
+    if (row.event_id) parts.push('<button type="button" class="link" data-event="'+esc(row.event_id)+'">→ '+esc(row.event_id)+'</button>');
+    return parts.join('<br>');
+  }
+  function valueText(row) {
+    if (row.value === undefined) return '<span class="muted">(rỗng)</span>';
+    const text = typeof row.value === 'string' ? row.value : JSON.stringify(row.value);
+    return '<span class="mono-cell">'+esc(text.length > 260 ? text.slice(0, 260) + '…' : text)+'</span>';
+  }
+  async function load(cursor) {
+    const params = new URLSearchParams({cf: $('cf').value, limit: $('limit').value || '50'});
+    const prefix = $('prefix').value.trim();
+    if (prefix) params.set($('prefixKind').value === 'hex' ? 'prefix_hex' : 'prefix', prefix);
+    if (cursor && cursor.after) params.set('after', cursor.after);
+    if (cursor && cursor.before) params.set('before', cursor.before);
+    if (!cursor && $('startHex').value.trim()) params.set('after', $('startHex').value.trim());
+    status('browseStatus', 'Đang đọc…');
+    try {
+      page = await api('/api/admin/keys?' + params.toString());
+      if (!cursor) offset = 0;
+      $('rows').innerHTML = page.keys.length ? page.keys.map((row, i) => '<tr><td class="num muted">'+(offset+i+1)+'</td><td class="mono-cell">'+esc(row.hex)+'</td><td class="small">'+decoded(row)+
+        '</td><td>'+valueText(row)+'</td><td class="num">'+fmtInt(row.size)+'</td></tr>').join('') :
+        '<tr><td colspan="5" class="empty"><div class="empty-box">Không có khóa nào khớp.</div></td></tr>';
+      $('nextPage').disabled = !page.has_more || !page.last;
+      $('prevPage').disabled = !page.has_prev || !page.first;
+      status('browseStatus', fmtInt(page.keys.length) + ' khóa trong ' + page.cf + (page.has_more ? ' · còn trang sau' : ''));
+    } catch (error) { status('browseStatus', error.message, 'error'); }
+  }
+  $('browseForm').addEventListener('submit', e => { e.preventDefault(); load(null); });
+  $('nextPage').addEventListener('click', () => { offset += page.keys.length; load({after: page.last}); });
+  $('prevPage').addEventListener('click', () => { offset = Math.max(0, offset - Number($('limit').value || 50)); load({before: page.first}); });
+  $('rows').addEventListener('click', e => {
+    const b = e.target.closest('button[data-event]'); if (!b) return;
+    $('cf').value = 'default'; $('prefixKind').value = 'hex'; $('prefix').value = b.dataset.event; $('startHex').value = ''; load(null);
+  });
+  const params = new URLSearchParams(location.search);
+  if (params.get('cf')) { $('cf').value = params.get('cf'); if (params.get('prefix')) $('prefix').value = params.get('prefix'); load(null); }
+})();
+</script>
+{% endblock %}

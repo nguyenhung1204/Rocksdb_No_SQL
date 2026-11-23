@@ -65,7 +65,8 @@
   .titlerow { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap }
   .titlerow .subline { margin-top:4px; color:var(--muted); font-size:15px; line-height:22px }
   .titlerow .subline strong { color:var(--text); font-weight:500 }
-  .titleactions { display:flex; align-items:center; gap:12px }
+  .titleactions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; max-width:100% }
+  .titleactions select { max-width:100% }
 
   /* ---- panels ---- */
   .workspace { display:grid; grid-template-columns:minmax(0,1fr) 336px; gap:var(--gap); align-items:start }
@@ -95,6 +96,7 @@
   label { display:flex; flex-direction:column; gap:6px; color:var(--muted); font-size:13px; line-height:18px; font-weight:500; max-width:100% }
   .stack { display:grid; gap:12px }
   .stack label input, .stack label select, .stack label textarea { width:100% }
+  .stack label.check input[type="checkbox"] { width:16px; flex:none }
   input, select, textarea { height:var(--control-height); padding:0 10px; border:1px solid var(--control); border-radius:var(--radius-control); color:var(--text); background:#fff; font:400 var(--fs-body)/20px var(--font); max-width:100% }
   textarea { height:auto; padding:8px 10px }
   input[type="file"] { padding:5px 6px; font-size:13px }
@@ -227,7 +229,21 @@
     .events-table td.trc { grid-area:trc; justify-self:end }
     .events-table tr:has(td.empty) { display:block }
   }
-  @media (prefers-reduced-motion:reduce) { * { transition:none !important } }
+  .banner { display:flex; gap:12px; align-items:flex-start; padding:12px 16px; border-radius:var(--radius-card); background:var(--pill-warning-bg); border:1px solid #fde68a; color:var(--pill-warning-ink) }
+  .banner strong { font-weight:600 }
+  .banner ul { margin:4px 0 0; padding-left:18px }
+  .grid2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--gap) }
+  .grid3 { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--gap) }
+  @media (max-width:900px) { .grid2, .grid3 { grid-template-columns:minmax(0,1fr) } }
+  tr.flash td { animation:flash 2.2s ease-out }
+  @keyframes flash { from { background:#e3f4f7 } to { background:transparent } }
+  .pill.inc-new { background:var(--pill-negative-bg); color:var(--pill-negative-ink) }
+  .pill.inc-in_progress { background:var(--pill-warning-bg); color:var(--pill-warning-ink); border:1px solid #fde68a }
+  .pill.inc-resolved { background:var(--pill-positive-bg); color:var(--pill-positive-ink) }
+  .kv { display:grid; grid-template-columns:max-content 1fr; gap:6px 16px; margin:0 }
+  .kv dt { color:var(--muted) } .kv dd { margin:0; font-variant-numeric:tabular-nums }
+  .mono-cell { font-family:var(--mono); font-size:12px; overflow-wrap:anywhere }
+  @media (prefers-reduced-motion:reduce) { * { transition:none !important; animation:none !important } }
 </style>
 {% block head %}{% endblock %}
 </head>
@@ -246,11 +262,24 @@
     <nav class="nav" aria-label="Điều hướng chính">
       <a href="/" {% if active_page == 'events' %}aria-current="page"{% endif %}>
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h7"/></svg>Sự kiện</a>
+      <a href="/dashboard" {% if active_page == 'dashboard' %}aria-current="page"{% endif %}>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 13.5V8.5M6.5 13.5V4.5M10.5 13.5V7M14 13.5H2"/></svg>Dashboard</a>
+      <a href="/alerts" {% if active_page == 'alerts' %}aria-current="page"{% endif %}>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 2.25 1.75 13h12.5L8 2.25Z"/><path d="M8 6.5v3M8 11.25v.5"/></svg>Cảnh báo</a>
       {% if user.role == 'admin' %}
       <a href="/audit" {% if active_page == 'audit' %}aria-current="page"{% endif %}>
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 1.75 2.75 4v4c0 3 2.3 5.3 5.25 6.25C10.95 13.3 13.25 11 13.25 8V4L8 1.75Z"/><path d="m5.75 8 1.6 1.6L10.5 6.5"/></svg>Nhật ký kiểm toán</a>
       <a href="/users" {% if active_page == 'users' %}aria-current="page"{% endif %}>
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="6" cy="5.5" r="2.5"/><path d="M1.75 13.5c.6-2.3 2.2-3.5 4.25-3.5s3.65 1.2 4.25 3.5M10.5 3.25a2.25 2.25 0 0 1 0 4.5M12 10.25c1.2.4 2 1.4 2.25 3.25"/></svg>Người dùng</a>
+      <div class="nav-label" style="margin-top:14px">Quản trị</div>
+      <a href="/admin/rocksdb" {% if active_page == 'rocksdb' %}aria-current="page"{% endif %}>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><ellipse cx="8" cy="3.75" rx="5.25" ry="2"/><path d="M2.75 3.75v8.5c0 1.1 2.35 2 5.25 2s5.25-.9 5.25-2v-8.5M2.75 8c0 1.1 2.35 2 5.25 2s5.25-.9 5.25-2"/></svg>RocksDB</a>
+      <a href="/admin/keys" {% if active_page == 'keys' %}aria-current="page"{% endif %}>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="5.25" cy="10.75" r="3"/><path d="m7.5 8.5 6-6M11.25 4.75l1.5 1.5"/></svg>Trình duyệt khóa</a>
+      <a href="/admin/tokens" {% if active_page == 'tokens' %}aria-current="page"{% endif %}>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="5" width="12" height="7.5" rx="1.5"/><path d="M5 5V3.75a3 3 0 0 1 6 0V5"/></svg>Token nguồn gửi</a>
+      <a href="/admin/config" {% if active_page == 'config' %}aria-current="page"{% endif %}>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="2.25"/><path d="M8 1.75v2M8 12.25v2M1.75 8h2M12.25 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4"/></svg>Cấu hình</a>
       {% endif %}
     </nav>
     <div class="account">
@@ -265,6 +294,38 @@
   <div class="sheet">{% block content %}{% endblock %}</div>
 </div>
 <script>
+window.LS = (() => {
+  const csrf = document.querySelector('meta[name="csrf-token"]').content;
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmtInt = value => Number(value).toLocaleString('vi-VN');
+  const fmtDec = value => Number(value).toLocaleString('vi-VN', {minimumFractionDigits:1, maximumFractionDigits:1});
+  const fmtBytes = value => value < 1024 ? value + ' B' : value < 1000*1024 ? fmtDec(value/1024) + ' KB' : value < 1000*1048576 ? fmtDec(value/1048576) + ' MB' : fmtDec(value/1073741824) + ' GB';
+  const fmtTime = ms => new Date(ms).toLocaleString('vi-VN');
+  async function api(path, options={}) {
+    const headers = {...(options.headers || {})};
+    if (['POST','PUT','PATCH','DELETE'].includes((options.method || 'GET').toUpperCase())) headers['X-CSRF-Token'] = csrf;
+    if (options.body && !(options.body instanceof FormData)) headers['Content-Type'] = 'application/json';
+    const response = await fetch(path, {...options, headers});
+    if (response.status === 401) { location.href = '/login'; throw new Error('Phiên đăng nhập đã hết hạn'); }
+    let body;
+    try { body = await response.json(); } catch (_e) { throw new Error('Máy chủ trả về phản hồi không hợp lệ (HTTP ' + response.status + ')'); }
+    if (!response.ok) throw new Error(body.error || ('HTTP ' + response.status));
+    return body;
+  }
+  function status(id, message, kind) { const el = document.getElementById(id); el.textContent = message; el.className = 'status small' + (kind ? ' ' + kind : ''); }
+  async function alertBanner(id) {
+    const el = document.getElementById(id); if (!el) return;
+    try {
+      const r = await api('/api/alerts/active?minutes=60');
+      if (!r.alerts.length) { el.hidden = true; return; }
+      el.hidden = false;
+      el.innerHTML = '<div><strong>' + fmtInt(r.alerts.length) + ' cảnh báo trong 60 phút qua</strong><ul>' +
+        r.alerts.slice(0, 3).map(a => '<li>' + esc(new Date(a.ts).toLocaleTimeString('vi-VN')) + ' · ' + esc(a.msg) + '</li>').join('') +
+        '</ul><a href="/alerts">Xem trang Cảnh báo</a></div>';
+    } catch (_e) { el.hidden = true; }
+  }
+  return {csrf, esc, fmtInt, fmtDec, fmtBytes, fmtTime, api, status, alertBanner};
+})();
 (() => {
   const button = document.getElementById('menuButton');
   button.addEventListener('click', () => {

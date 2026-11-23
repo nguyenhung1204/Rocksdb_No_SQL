@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% set active_page = 'tokens' %}
+{% block title %}Token nguồn gửi · LogStore{% endblock %}
+{% block content %}
+<main class="page">
+  <header class="titlerow">
+    <div>
+      <h1>Token nguồn gửi log</h1>
+      <p class="subline">Mỗi ứng dụng gửi log qua <code>POST /api/ingest</code> dùng một token riêng. CSDL chỉ lưu giá trị băm SHA-256 của token.</p>
+    </div>
+  </header>
+  <div class="workspace">
+    <section class="panel" aria-labelledby="listTitle">
+      <div class="panel-head"><h2 id="listTitle">Danh sách token</h2><span id="listStatus" class="status small" role="status"></span></div>
+      <div class="table-wrap" style="margin-top:12px">
+        <table style="min-width:720px">
+          <thead><tr><th>Nguồn gửi</th><th>Mã</th><th>Tạo lúc</th><th>Lần dùng cuối</th><th class="num">Sự kiện đã nhận</th><th>Trạng thái</th><th></th></tr></thead>
+          <tbody id="tokens"><tr><td colspan="7" class="empty muted">Đang tải…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+    <div class="rail">
+      <section class="panel" aria-labelledby="newTitle">
+        <div class="panel-head"><h2 id="newTitle">Tạo token mới</h2></div>
+        <form id="tokenForm" class="panel-body stack">
+          <label>Tên nguồn gửi<input id="producer" maxlength="128" required placeholder="checkout-service"></label>
+          <div><button type="submit" class="primary">Tạo token</button></div>
+          <div id="formStatus" class="status small" role="status"></div>
+          <div id="newToken" hidden>
+            <p class="hint"><strong>Chép token ngay:</strong> token chỉ hiển thị một lần, sau đó không thể xem lại.</p>
+            <pre id="tokenValue" class="mono-cell" style="padding:10px;background:var(--raised);border-radius:6px;margin:0;user-select:all"></pre>
+            <p class="hint" style="margin-top:8px">Gửi log: <code>Authorization: Bearer &lt;token&gt;</code></p>
+          </div>
+        </form>
+      </section>
+      <section class="panel" aria-labelledby="noteTitle">
+        <div class="panel-head"><h2 id="noteTitle">Lưu ý</h2></div>
+        <div class="panel-body"><p class="hint">Token cấu hình bằng biến môi trường (<code>LOGSTORE_INGEST_TOKEN</code>, <code>LOGSTORE_INGEST_TOKENS</code>) vẫn dùng được song song. Token bị thu hồi sẽ nhận lỗi 401 ngay ở yêu cầu kế tiếp.</p></div>
+      </section>
+    </div>
+  </div>
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const {api, esc, fmtInt, status} = LS;
+  const $ = id => document.getElementById(id);
+  let tokens = [];
+  const when = ms => ms ? esc(new Date(ms).toLocaleString('vi-VN')) : '<span class="muted">chưa dùng</span>';
+  async function load() {
+    const r = await api('/api/admin/tokens'); tokens = r.tokens;
+    $('tokens').innerHTML = tokens.length ? tokens.map((t, i) => '<tr><td class="mono">'+esc(t.producer)+'</td><td class="mono small">'+esc(t.id)+'</td><td class="small">'+when(t.created_ms)+'<span class="sub">bởi '+esc(t.created_by||'—')+'</span></td><td class="small">'+when(t.last_used_ms)+
+      '</td><td class="num">'+fmtInt(t.events_received||0)+'</td><td>'+(t.revoked?'<span class="pill bad">Đã thu hồi</span>':'<span class="pill ok">Đang hoạt động</span>')+'</td><td class="actions">'+
+      (t.revoked?'':'<button type="button" class="ghost danger" data-revoke="'+i+'">Thu hồi</button>')+'</td></tr>').join('') :
+      '<tr><td colspan="7" class="empty"><div class="empty-box">Chưa có token nào được tạo trên web.</div></td></tr>';
+  }
+  $('tokenForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      const r = await api('/api/admin/tokens', {method:'POST', body: JSON.stringify({producer: $('producer').value})});
+      $('tokenValue').textContent = r.token; $('newToken').hidden = false; $('producer').value = '';
+      status('formStatus', 'Đã tạo token cho ' + r.producer, 'success'); await load();
+    } catch (error) { status('formStatus', error.message, 'error'); }
+  });
+  $('tokens').addEventListener('click', async e => {
+    const b = e.target.closest('button[data-revoke]'); if (!b) return;
+    const t = tokens[Number(b.dataset.revoke)];
+    if (!confirm('Thu hồi token của "' + t.producer + '"? Ứng dụng dùng token này sẽ không gửi log được nữa.')) return;
+    try { await api('/api/admin/tokens/' + t.id, {method:'DELETE'}); status('listStatus', 'Đã thu hồi token ' + t.id, 'success'); await load(); }
+    catch (error) { status('listStatus', error.message, 'error'); }
+  });
+  load().catch(error => status('listStatus', error.message, 'error'));
+})();
+</script>
+{% endblock %}

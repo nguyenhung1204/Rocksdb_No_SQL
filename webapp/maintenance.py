@@ -2,9 +2,11 @@
 
 import os
 import re
+import secrets
 import shutil
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 
@@ -159,3 +161,79 @@ def prune_checkpoints(backup_root, keep_count, newest_path=None):
         shutil.rmtree(resolved)
         removed += 1
     return removed
+
+
+def create_checkpoint(app, store, keep=0):
+    """Flush rồi tạo checkpoint mới trong BACKUP_PATH; giữ lại `keep` bản mới nhất (0 = không xóa)."""
+    root = Path(app.config["BACKUP_PATH"])
+    name = "backup-%s-%s" % (datetime.now().strftime("%Y%m%d-%H%M%S"), secrets.token_hex(4))
+    target = root / name
+    store.flush()
+    store.backup(str(target))
+    removed = 0
+    if keep:
+        try:
+            removed = prune_checkpoints(root, keep, newest_path=target)
+        except Exception:
+            app.logger.warning("Checkpoint rotation failed after backup %s was created", name, exc_info=True)
+    return name, removed
+
+
+class AutoMaintenanceWorker:
+    """Một luồng nền: đánh giá quy tắc cảnh báo, sao lưu tự động và dọn dữ liệu theo mức."""
+
+    RETENTION_EVERY_MS = 3_600_000
+
+    def __init__(self, app, interval_seconds=60):
+        self.app = app
+        self.interval_seconds = int(interval_seconds)
+        self._stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="logstore-auto-maintenance", daemon=True)
+        self._started = False
+
+    def start(self):
+        self.thread.start()
+        self._started = True
+        return True
+
+    def _run(self):
+        while not self._stop.wait(self.interval_seconds):
+            self.run_once()
+
+    def run_once(self, now_ms=None):
+        now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+        result = {"alerts": [], "backup": None, "retention": None}
+        try:
+            with self.app.extensions["store_lock"]:
+                store = self.app.extensions["logstore"]
+                result["alerts"] = store.evaluate_rules(now_ms)
+                for alert in result["alerts"]:
+                    store.put_audit("system", "alert.fired", alert["rule"], 200)
+                config = store.maintenance_config()
+                if config["backup_enabled"] and now_ms - config["last_backup_ms"] >= config["backup_interval_hours"] * 3_600_000:
+                    name, removed = create_checkpoint(self.app, store, keep=config["backup_keep"])
+                    store.mark_maintenance(last_backup_ms=now_ms)
+                    store.put_audit("system", "backup.auto", name, 200)
+                    result["backup"] = {"name": name, "pruned": removed}
+                if config["retention_enabled"] and now_ms - config["last_retention_ms"] >= self.RETENTION_EVERY_MS:
+                    deleted = store.purge_by_level_policy(config["retention_days"], now_ms)
+                    store.mark_maintenance(last_retention_ms=now_ms)
+                    store.put_audit("system", "retention.by_level", "%d" % sum(deleted.values()), 200)
+                    result["retention"] = deleted
+        except Exception:
+            self.app.logger.warning("Automatic maintenance failed", exc_info=True)
+        return result
+
+    def stop(self):
+        self._stop.set()
+        if self._started and self.thread.is_alive():
+            self.thread.join()
+
+
+def start_auto_maintenance(app):
+    interval = int(os.environ.get("LOGSTORE_AUTO_INTERVAL_SECONDS", "60"))
+    if interval <= 0:
+        return None
+    worker = AutoMaintenanceWorker(app, max(5, interval))
+    worker.start()
+    return worker
