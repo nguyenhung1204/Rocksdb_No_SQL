@@ -104,12 +104,16 @@ Mẫu Compose đặt `LOGSTORE_COOKIE_SECURE=false` vì nó chỉ dùng HTTP tr�
 Rocksdb_No_SQL/
 ├── logstore/                  # Lõi RocksDB, key schema, index, truy vấn, retention
 │   ├── store.py
+│   ├── store_ext.py            # Chức năng mở rộng: quản trị, khóa, dashboard, cảnh báo, token, sự cố...
+│   ├── text.py                 # Tách từ tiếng Việt cho chỉ mục toàn văn idx_word
 │   ├── gen.py                  # Sinh nhật ký tổng hợp
 │   └── demo.py                 # Hồ sơ giả lập và luồng nghiệp vụ liên kết
 ├── webapp/                    # Flask app factory, xác thực, REST API
 │   ├── __init__.py
 │   ├── auth.py
-│   └── api.py
+│   ├── api.py
+│   ├── features.py             # Trang và API của 12 chức năng mở rộng
+│   └── maintenance.py          # Retention, xoay vòng checkpoint, tác vụ nền tự động
 ├── templates/                  # Giao diện đăng nhập, dashboard, quản lý người dùng
 ├── tests/
 │   ├── unit/                   # Kiểm thử LogStore
@@ -131,6 +135,27 @@ Rocksdb_No_SQL/
 ```
 
 Thư mục `data/` chứa dữ liệu phát sinh khi chạy, không chứa mã nguồn. `.gitignore` bỏ qua `data/`, `backups/`, `.venv/` và Python cache. Không đưa DB, checkpoint hoặc mật khẩu thật lên repository.
+
+## Chức năng mở rộng (CN1–CN12)
+
+Thanh menu bên trái có thêm **Dashboard**, **Cảnh báo** cho mọi vai trò và nhóm **Quản trị** chỉ dành cho admin. Tiến độ và kết quả kiểm thử từng chức năng: [docs/TIEN_DO_CHUC_NANG.md](docs/TIEN_DO_CHUC_NANG.md); kiểm thử tay: [docs/KIEM_THU_TAY.md](docs/KIEM_THU_TAY.md); ảnh: `docs/anh_chuc_nang/`.
+
+| # | Chức năng | Ở đâu | Vai trò | Cách dùng |
+|---|---|---|---|---|
+| CN1 | Quản trị RocksDB | `/admin/rocksdb`, `cli.py rocksdb-info` | admin | Xem số khóa, SST, memtable, số tệp L0–L6 của từng column family; bấm **Flush memtable** hoặc **Compact** (tất cả hoặc một CF) để thấy số tệp trước → sau. |
+| CN2 | Trình duyệt khóa | `/admin/keys` | admin | Chọn CF, nhập tiền tố văn bản hoặc hex (vd `idx_level` + hex `03` = các lỗi ERROR), duyệt từng trang theo thứ tự byte; bấm mã sự kiện để nhảy tới bản ghi chính. Băm mật khẩu, băm token luôn ẩn. |
+| CN3 | Dashboard | `/dashboard`, `cli.py stats-hourly --verify` | mọi vai trò | Biểu đồ cột chồng số sự kiện theo giờ (6 giờ–7 ngày) từ bộ đếm theo giờ trong CF `meta`, so sánh khoảng trước, top 5 nguồn lỗi, tỷ lệ lỗi theo nguồn. |
+| CN4 | Trace dạng dòng thời gian | `/trace/<trace_id>` | mọi vai trò | Bấm mã trace trên trang Sự kiện: các bước theo thời gian, khoảng cách giữa các bước, tổng thời gian, bước lỗi tô đỏ. |
+| CN5 | Theo dõi trực tiếp | nút **Theo dõi trực tiếp** trên trang Sự kiện | mọi vai trò | Cứ 2,5 giây gọi `GET /api/events/tail?after=<id>`, chèn sự kiện mới lên đầu bảng; tôn trọng bộ lọc đang chọn. |
+| CN6 | Quy tắc cảnh báo | `/alerts` | admin tạo/sửa/xóa; mọi vai trò xem | Quy tắc gồm nguồn, mức tối thiểu, ngưỡng, cửa sổ phút. Tác vụ nền (mỗi phút) hoặc nút **Kiểm tra ngay** ghi sự kiện WARN của `alert-engine`, không báo trùng trong cùng cửa sổ; banner hiện trên Sự kiện và Dashboard. |
+| CN7 | Token nguồn gửi log | `/admin/tokens` | admin | Tạo token cho một ứng dụng (chỉ hiện một lần, CSDL chỉ lưu SHA-256), xem lần dùng cuối và số sự kiện, thu hồi. Token biến môi trường vẫn dùng được. |
+| CN8 | Sao lưu tự động, lưu giữ theo mức | `/admin/config` | admin | Bật sao lưu theo chu kỳ và số bản giữ lại; số ngày lưu giữ riêng cho DEBUG/INFO/WARN/ERROR/FATAL (dọn qua `idx_level`, giữ bản ghi kiểm toán). Có nút chạy ngay. |
+| CN9 | Lưu bộ lọc | trang Sự kiện | mọi vai trò | **Lưu bộ lọc hiện tại** đặt tên; mỗi người chỉ thấy bộ lọc của mình (CF `prefs`). |
+| CN10 | Xuất CSV | nút **Xuất CSV theo bộ lọc** | mọi vai trò | CSV UTF-8 có BOM (Excel đọc đúng tiếng Việt), giờ Việt Nam, chống CSV injection. |
+| CN11 | Đánh dấu sự cố | hộp thoại Chi tiết của sự kiện ERROR/FATAL | operator, admin đổi; viewer xem | Mới → Đang xử lý → Đã xử lý (mở lại được), ghi chú, lịch sử; bộ lọc **Chỉ lỗi chưa xử lý** (CF `incidents`). |
+| CN12 | Tìm kiếm toàn văn | **Kiểu tìm: Từ hoàn chỉnh (chỉ mục)** | mọi vai trò | Chỉ mục `idx_word` (`từ + 0x00 + event_id`), có cả dạng bỏ dấu ("toan" tìm ra "toán"). `cli.py rebuild-word-index` dựng lại chỉ mục. |
+
+Tác vụ nền tự động (cảnh báo, sao lưu, lưu giữ theo mức) chạy trong `python app.py`; đổi chu kỳ bằng `LOGSTORE_AUTO_INTERVAL_SECONDS` (mặc định 60, `0` để tắt). `tao_du_lieu_demo.py` tạo sẵn 2 quy tắc cảnh báo, 1 token cho `checkout-service` (in ra màn hình một lần), vài sự cố và bộ lọc mẫu.
 
 ## Kịch bản trình diễn
 
@@ -276,14 +301,21 @@ Nếu log đến muộn, hệ thống giữ timestamp của sự kiện và cấ
 | `meta` | Danh mục nguồn và bộ đếm tổng/số lượng theo mức độ |
 | `users` | Tài khoản, password hash, vai trò và trạng thái |
 | `idx_ingest` | Ánh xạ `producer + source_event_id` → event ID (và chiều ngược lại) để ingest retry không ghi trùng |
+| `idx_word` | Chỉ mục từ `từ + 0x00 + event_id` cho tìm kiếm toàn văn |
+| `incidents` | Trạng thái xử lý sự cố theo event ID |
+| `rules` | Quy tắc cảnh báo |
+| `tokens` | Token nguồn gửi log (chỉ lưu băm SHA-256) |
+| `prefs` | Bộ lọc đã lưu theo người dùng |
+
+CF `meta` còn chứa bộ đếm theo giờ `\x00hour:<yyyymmddhh UTC>:<mức>` và cấu hình bảo trì; bộ đếm theo giờ được cập nhật trong cùng `WriteBatch` với sự kiện.
 
 Ghi, sửa, xóa sự kiện cập nhật bản ghi chính, index và bộ đếm trong một `WriteBatch`. Bộ đếm tổng/số lượng theo mức độ được nạp trực tiếp từ metadata; DB cũ tự tạo bộ đếm một lần khi mở lại. Retention quét ID trace theo iterator và xóa range theo từng nhóm; ánh xạ ingest của sự kiện hết hạn được tìm qua key ngược đã sắp theo thời gian, không giữ danh sách ID trong RAM. JSONL import xác thực toàn bộ vào tệp tạm rồi ghi bằng một `WriteBatch` nguyên tử; kích thước upload web được giới hạn 10 MB để chặn dữ liệu đầu vào quá lớn. Export duyệt một snapshot RocksDB bằng iterator dạng stream và dừng ở một triệu sự kiện. JSONL bỏ qua bản ghi audit hệ thống chuẩn từ `audit-service` để tệp có thể nhập lại mà không cho phép giả mạo audit; những sự kiện khác được giữ nguyên, kể cả bản ghi cũ có field `_audit` trùng tên. Checkpoint vẫn giữ toàn bộ audit. App lưu manifest đường dẫn để mở đúng DB sau khi chạy lại, trừ khi đường dẫn được cấu hình tường minh.
 
 ## Hạn chế cần nêu khi bảo vệ
 
 - RocksDB khóa thư mục dữ liệu bằng file `LOCK`, nên chỉ một tiến trình được mở cùng DB. Dừng app web trước khi dùng CLI trên đúng thư mục DB đó.
-- Tìm từ khóa trong nội dung chưa có inverted index.
-- Số liệu theo khoảng thời gian vẫn phải quét index trong khoảng được hỏi; bộ đếm được cache chỉ áp dụng cho số tổng và tổng theo mức độ.
+- Tìm theo **từ hoàn chỉnh** dùng chỉ mục `idx_word`; tìm **chuỗi con** (một phần của từ, cụm nhiều từ) vẫn phải quét nội dung. Chỉ mục từ làm tốc độ ghi theo lô giảm vì mỗi sự kiện ghi thêm vài khóa.
+- Dashboard dùng bộ đếm theo giờ; tỷ lệ lỗi theo nguồn vẫn quét index `idx_source`/`idx_level` trong khoảng được hỏi.
 - Mật khẩu demo đã được băm, nhưng đây vẫn là ứng dụng chạy cục bộ cho đồ án, không phải cấu hình triển khai Internet.
 - API nhập giới hạn 10 MB và 100.000 sự kiện mỗi tệp; xuất web giới hạn 1.000.000 sự kiện. CLI cũng giới hạn import 100.000 sự kiện.
 - API tra cứu hiển thị tối đa 1.000 sự kiện mỗi trang; giao diện có nút trang trước/sau. Chỉ những route ghi mới chờ khóa ứng dụng; thao tác đọc dùng khả năng đọc đồng thời của RocksDB.

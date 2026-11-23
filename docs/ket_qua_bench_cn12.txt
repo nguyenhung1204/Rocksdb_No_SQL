@@ -1,0 +1,25 @@
+May: Linux-6.18.44-fc-v726-x86_64-with-glibc2.39 | Python 3.13.18 | N=200000 su kien
+Mau: 100 truy van/loai, 3 lan tao DB doc lap, batch=1000
+
+Phep do                                   RocksDB         SQLite
+----------------------------------------------------------------
+write_batch_1000_events_per_s            40943.14      260127.25
+write_batch_1000_events_per_s_repeated min=39840.48 median=40252.92 max=40665.24 samples=3.00 min=241116.87 median=257892.42 max=262035.41 samples=3.00
+write_single_events_per_s                19012.69       25993.92
+range_10min_limit100_ms                      0.58           0.24
+range_10min_limit100_ms_percentiles_ms samples=100.00 p50=0.57 p95=0.85 p99=0.98 samples=100.00 p50=0.23 p95=0.34 p99=0.43
+level>=ERROR_10min_ms                        0.22           0.30
+level>=ERROR_10min_ms_percentiles_ms samples=100.00 p50=0.22 p95=0.82 p99=0.99 samples=100.00 p50=0.30 p95=0.63 p99=0.67
+source_10min_ms                              0.41           0.13
+source_10min_ms_percentiles_ms     samples=100.00 p50=0.41 p95=0.47 p99=0.48 samples=100.00 p50=0.13 p95=0.16 p99=0.18
+message_substring_scan_ms          samples=100.00 p50=48.35 p95=58.00 p99=65.37 returned_rows=100.00 samples=100.00 p50=6.19 p95=9.00 p99=9.31 returned_rows=100.00
+point_get_us                                 4.29           5.82
+disk_mb                                     35.39          35.91
+purge_half_ms                             2350.12         161.56
+
+Tim theo tu (LogStore): chi muc idx_word so voi quet chuoi con, p50 ms / so dong
+  common  timeout                  chi muc    1.112 ms (100 dong) | quet     49.342 ms (100 dong)
+  rare    549262                   chi muc    0.015 ms (1 dong) | quet    472.652 ms (1 dong)
+  absent  khongtontaitrongdulieu   chi muc    0.004 ms (0 dong) | quet    475.866 ms (0 dong)
+
+(events_per_s: cao hon la tot; ms/us/mb: thap hon la tot; query percentiles use nearest rank and report sample counts)
