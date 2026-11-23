@@ -420,7 +420,7 @@ def export_csv():
                          _csv_safe((event.get("fields") or {}).get("trace_id", "")), _csv_safe(event["msg"]),
                          event["id"]])
     data = "﻿" + buffer.getvalue()
-    return Response(data.encode("utf-8"), mimetype="text/csv; charset=utf-8",
+    return Response(data.encode("utf-8"), content_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": "attachment; filename=logstore-su-kien.csv",
                              "X-Row-Count": str(len(rows))})
 

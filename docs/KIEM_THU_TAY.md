@@ -59,3 +59,36 @@ Tài khoản: `admin` (admin), `lan.nguyen` (operator), `minh.tran` (viewer). �
 | 47 | Giao diện co giãn 390px | admin | Mở 8 trang mới/cập nhật ở độ rộng 390px | Không trang nào tràn ngang | trang tràn ngang: không có | Đạt |
 
 Ghi chú: tác vụ nền đánh giá cảnh báo đã tự phát sinh cảnh báo cho 2 quy tắc mẫu trong lúc chạy (nhật ký kiểm toán có 2 bản ghi `system / alert.fired`).
+
+## Kiểm thử lại trên máy Windows của nhóm
+
+Ngày thực hiện: 23/11/2026, máy Windows 11 của nhóm, Python trong `.venv`. Thao tác bằng trình duyệt trong ứng dụng Claude desktop (tab riêng, không dùng Playwright), chạy các tệp `.bat` bằng cách bấm đúp trong File Explorer như người dùng.
+
+**Kết quả: 20/20 mục đạt.**
+
+| STT | Chức năng | Vai trò | Các bước | Kết quả mong đợi | Kết quả thực tế | Đạt/Không đạt |
+|---|---|---|---|---|---|---|
+| W1 | Mở CSDL cũ bằng code mới | dòng lệnh | Giữ nguyên `data/webdb` tạo ngày 17/11 (trước khi có 12 chức năng), chạy `cli.py count`, `stats-hourly --verify`, `rocksdb-info` rồi `app.py` | Tự tạo 5 column family mới, dựng bộ đếm theo giờ và chỉ mục từ; dữ liệu cũ còn nguyên | 50.040 sự kiện; bộ đếm theo giờ KHỚP; 12 column family, `idx_word` khoảng 413.709 khóa; web mở bình thường | Đạt |
+| W2 | API 12 chức năng trên CSDL cũ | admin | Gọi API RocksDB, khóa, dashboard, tìm theo từ, quy tắc, token, bảo trì, bộ lọc, CSV; thử POST thiếu CSRF | Mọi API 200; thiếu CSRF bị chặn | tất cả 200; thiếu CSRF → 400 | Đạt |
+| W3 | `chay_demo.bat` tạo CSDL demo | người dùng | Bấm đúp `chay_demo.bat` khi chưa có `data/webdb` (cùng nhánh với lựa chọn [2]) | Tạo CSDL demo rồi chạy web | tạo trong 2,7 giây: 5 tài khoản, 50.032 sự kiện, 2 quy tắc, 3 sự cố, 3 bộ lọc, 1 token; web chạy cổng 5000 | Đạt |
+| W4 | Đăng nhập bằng giao diện | admin, lan.nguyen, minh.tran | Gõ tên và mật khẩu demo, bấm Đăng nhập; đăng xuất | Vào trang Sự kiện, thanh bên hiện đúng vai trò; phiên của CSDL cũ không dùng được với CSDL mới | đạt cho cả 3 tài khoản; menu viewer/operator chỉ có Sự kiện, Dashboard, Cảnh báo | Đạt |
+| W5 | CN1 Quản trị RocksDB | admin | Mở /admin/rocksdb; flush `default`, compact `idx_level`; CF không tồn tại | Bảng 12 CF, số tệp theo tầng; thao tác 200; CF sai 400 | 612.270 khóa ước tính, 29 SST; flush/compact 200; CF sai 400 | Đạt |
+| W6 | CN2 Trình duyệt khóa | admin | Duyệt CF `default`, trang tiếp; duyệt CF `tokens` | Có giải mã khóa 12 byte; trang 2 tiếp nối; không lộ băm token | 50 khóa/trang, trang 2 tiếp nối; không có chuỗi băm 64 ký tự hex | Đạt |
+| W7 | CN3 Dashboard | admin | Mở Dashboard; gọi API 6/24/72/168 giờ và 5 giờ | Biểu đồ cột chồng theo giờ; đủ số cột; 5 giờ bị từ chối | 6/24/72/168 cột; 5 giờ → 400; banner cảnh báo hiện | Đạt |
+| W8 | CN4 Trace dạng dòng thời gian | admin | Mở /trace/DEMO-ORDER-001 và một trace không tồn tại | 7 bước có khoảng cách thời gian; trace sai 404 | 7 bước qua 6 nguồn, tổng 8 phút 30 giây; trace sai 404 | Đạt |
+| W9 | CN5 Theo dõi trực tiếp | admin | Bật Theo dõi trực tiếp, chạy `gui_log_demo.bat` | Sự kiện mới tự hiện, không cần tải lại | trang báo "vừa nhận 4 sự kiện lúc 14:42:57" | Đạt |
+| W10 | `gui_log_demo.bat` | ứng dụng ngoài | Bấm đúp tệp | Lần 1 ghi 4; lần 2 trùng 4, ghi 0 | Ghi mới 4 / trùng 0; lần 2 ghi mới 0 / trùng 4, cùng ID | Đạt |
+| W11 | CN6 Quy tắc cảnh báo | admin | Tạo quy tắc ngưỡng 1 cho nguồn kt-windows, ngưỡng 0 (sai); Kiểm tra ngay; sửa; xóa | Tạo được, sai báo 400, phát sinh cảnh báo và hiện trên trang | tạo 201, ngưỡng 0 → 400, cảnh báo "KT windows" phát sinh và hiện ở banner; sửa 200, xóa 200 | Đạt |
+| W12 | CN7 Token nguồn gửi | admin | Tạo token kt-windows → gửi log 2 lần → thu hồi → gửi lại | Gửi 201, lần 2 trùng; đếm số sự kiện; sau thu hồi 401 | 201; trùng 1, ghi 0; events_received 1; sau thu hồi 401 | Đạt |
+| W13 | CN8 Cấu hình bảo trì | admin | Bấm Lưu cấu hình; Sao lưu ngay; Dọn theo mức; số bản giữ lại = 0 | Lưu được; tạo bản sao lưu; dọn theo mức; giá trị sai 400 | "Đã lưu cấu hình"; tạo backup-20261123-144120-…; xóa 5 DEBUG cũ; giá trị 0 → 400 | Đạt |
+| W14 | CN9 Bộ lọc đã lưu | admin, minh.tran | Chọn "Lỗi thanh toán"; lưu và xóa bộ lọc mới (cả viewer) | Áp dụng ngay; mỗi người có bộ lọc riêng | bảng chỉ còn ERROR của payment-service; admin thấy 2 bộ lọc của mình; viewer lưu 201, xóa 200 | Đạt |
+| W15 | CN10 Xuất CSV | admin, minh.tran | Gọi /api/export.csv?level=ERROR | Có BOM UTF-8, lọc đúng | 3 byte đầu EF BB BF; viewer 200 | Đạt |
+| W16 | CN11 Sự cố | admin, lan.nguyen | Mở chi tiết lỗi → Đang xử lý + ghi chú; về Mới; Đã xử lý; bộ lọc "Chỉ lỗi chưa xử lý" | Lịch sử ghi người, giờ, ghi chú; về Mới bị từ chối; lỗi đã xử lý không còn trong bộ lọc | hộp chi tiết hiện lịch sử "admin: Mới → Đang xử lý · Kiem thu tren Windows"; về Mới 400; operator cập nhật 200 | Đạt |
+| W17 | CN12 Tìm theo từ | admin | Từ "timeout" kiểu từ; "kiem" (không dấu); cụm 2 từ | Dùng chỉ mục cho 1 từ; cụm nhiều từ chuyển sang quét | `word-index`; "kiem" tìm ra "Kiem thu Windows…"; cụm 2 từ → `substring` | Đạt |
+| W18 | Phân quyền viewer | minh.tran | Gọi 11 API quản trị/ghi; mở trang Cảnh báo | 403 cho mọi API quản trị, quy tắc, cập nhật sự cố; trang Cảnh báo không có form | 11/11 trả 403; không có nút Kiểm tra ngay và form thêm quy tắc | Đạt |
+| W19 | Phân quyền operator | lan.nguyen | Gọi API RocksDB, token, bảo trì, quy tắc; cập nhật sự cố | Quản trị 403; sự cố 200 | 5 API quản trị 403; sự cố 200 | Đạt |
+| W20 | `ldb_demo.sh` trên bản sao lưu mới | dòng lệnh | Chạy `scripts/ldb_demo.sh` với `ldb`/`sst_dump` 8.9.1 trên bản sao lưu vừa tạo | Đọc được 12 CF, bộ đếm, chỉ mục trace, bản ghi gốc, thuộc tính SST | đủ 6 bước, thoát mã 0; `sst_dump` đọc SST của `idx_word` (411.917 mục, LZ4) | Đạt |
+
+Hai chỗ chưa gọn phát hiện trong lượt này và đã sửa (có test): header `Content-Type` của CSV bị lặp `charset=utf-8`; API `PUT /api/admin/maintenance` từ chối khi client gửi lại nguyên cấu hình vừa đọc (có hai trường chỉ-đọc `last_backup_ms`, `last_retention_ms`), nay các trường này được bỏ qua.
+
+Lưu ý khi demo: `ldb_demo.bat` cần gói `rocksdb-tools` trong WSL (máy hiện chưa cài, tệp `.bat` báo "Hãy cài: sudo apt install rocksdb-tools"); mục W20 chạy cùng kịch bản trên máy Linux với cùng phiên bản 8.9.1.

@@ -528,7 +528,9 @@ class StoreExtensions:
         if not isinstance(body, dict):
             raise ValueError("body phải là object JSON")
         allowed = {"backup_enabled", "backup_interval_hours", "backup_keep", "retention_enabled", "retention_days"}
-        unknown = set(body) - allowed
+        # Hai mốc thời gian do máy chủ tự ghi: chấp nhận khi client gửi lại nguyên cấu hình vừa GET, nhưng bỏ qua.
+        read_only = {"last_backup_ms", "last_retention_ms"}
+        unknown = set(body) - allowed - read_only
         if unknown:
             raise ValueError("trường không hỗ trợ: %s" % ", ".join(sorted(unknown)))
         config = self.maintenance_config()

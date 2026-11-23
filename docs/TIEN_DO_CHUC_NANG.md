@@ -1,6 +1,6 @@
 # TIẾN ĐỘ BỔ SUNG CHỨC NĂNG
 
-Mốc ban đầu: **131/131** test đạt (commit `b3d65bd`). Sau khi bổ sung: **178/178** test đạt (131 cũ + 47 mới), chạy ngày 23/11/2026 cả trên Linux (Python 3.13, 23 giây) và trên máy Windows của nhóm bằng `chay_kiem_thu.bat` (.venv Python 3.14, 67,9 giây), khi đã dừng web app. Kiểm thử tay trên Chrome: **47/47 mục đạt**, chi tiết ở [KIEM_THU_TAY.md](KIEM_THU_TAY.md).
+Mốc ban đầu: **131/131** test đạt (commit `b3d65bd`). Sau khi bổ sung: **178/178** test đạt (131 cũ + 47 mới), chạy ngày 23/11/2026 cả trên Linux (Python 3.13, 23 giây) và trên máy Windows của nhóm bằng `chay_kiem_thu.bat` (.venv Python 3.14, 67,9 giây), khi đã dừng web app. Kiểm thử tay trên Chrome: **47/47 mục đạt**; kiểm thử lại trên máy Windows của nhóm: **20/20 mục đạt**; chi tiết ở [KIEM_THU_TAY.md](KIEM_THU_TAY.md).
 
 | STT | Chức năng | Trạng thái | Số test mới | Kết quả toàn bộ test | Kiểm thử tay | Commit |
 |---|---|---|---|---|---|---|
@@ -44,4 +44,4 @@ Chạy `python bench.py --n 200000 --repeat 100 --write-repeat 3` (chi tiết tr
 - Commit được chia theo tầng (lõi lưu trữ, web, CLI/benchmark/demo, tài liệu) thay vì mỗi chức năng một commit, vì 12 chức năng dùng chung các tệp `store.py`, `store_ext.py`, `features.py` và `index.html`; cột Commit ghi các commit chứa mã của từng chức năng.
 - Phải dừng web app trước khi chạy bộ test: `tests/integration` import `app.py`, mà `app.py` mở CSDL mặc định nên bị khóa `LOCK` nếu app đang chạy (hành vi có sẵn).
 - Tài khoản `an.le` là operator; viewer của dữ liệu demo là `minh.tran` và `thao.pham`.
-- Kiểm thử tay được thực hiện trên Linux (Chrome); trên Windows mới chạy bộ test tự động. Nên mở lại các trang mới trên máy Windows trước buổi demo.
+- Đã kiểm thử tay trên cả Linux (47 mục) và máy Windows của nhóm (20 mục, gồm mở CSDL cũ bằng code mới, `chay_demo.bat`, `gui_log_demo.bat`). `ldb_demo.bat` cần cài `rocksdb-tools` trong WSL trước buổi demo.
