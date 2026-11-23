@@ -27,7 +27,7 @@ import shutil
 import struct
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from rocksdict import (
     BlockBasedOptions,
@@ -115,9 +115,16 @@ class EventSnapshot:
         self._snapshot = None
 
 
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
 def hour_bucket(ts_ms):
-    """Gio UTC dang yyyymmddhh cua mot thoi diem (ms)."""
-    return datetime.fromtimestamp(ts_ms // 1000, tz=timezone.utc).strftime("%Y%m%d%H")
+    """Gio UTC dang yyyymmddhh cua mot thoi diem (ms).
+
+    Dung epoch + timedelta thay vi datetime.fromtimestamp: tren Windows fromtimestamp bao
+    OSError voi thoi diem rat lon (vd nam 9999) ma LogStore van chap nhan.
+    """
+    return (EPOCH + timedelta(milliseconds=ts_ms)).strftime("%Y%m%d%H")
 
 
 def hour_key(bucket, level):

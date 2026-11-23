@@ -150,6 +150,16 @@ class HourlyCounterTest(FeatureStoreBase):
         self.s = LogStore(restored)
         self.assertConsistent()
 
+    def test_hour_bucket_handles_whole_timestamp_range(self):
+        # Windows: datetime.fromtimestamp báo OSError với năm 9999, nên phải tính bằng epoch + timedelta.
+        from logstore.store import MAX_TS_MS, hour_bucket
+        from logstore.store_ext import local_time_text
+        self.assertEqual(hour_bucket(0), "1970010100")
+        self.assertEqual(hour_bucket(MAX_TS_MS), "9999123123")
+        self.assertEqual(local_time_text(0), "1970-01-01 07:00:00")
+        self.s.put_event("INFO", "a", "biên", ts_ms=MAX_TS_MS)
+        self.assertConsistent()
+
     def test_old_database_without_counters_is_rebuilt_on_open(self):
         self.s.put_many(generate(400, end_ms=T0, seed=13))
         self.s.cf_meta.delete(b"\x00hourv")

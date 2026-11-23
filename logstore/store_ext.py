@@ -698,7 +698,7 @@ class StoreExtensions:
 
 
 def local_time_text(ts_ms, offset_hours=7):
-    return (datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc) + timedelta(hours=offset_hours)).strftime(
+    return (datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=ts_ms, hours=offset_hours)).strftime(
         "%Y-%m-%d %H:%M:%S")
 
 
