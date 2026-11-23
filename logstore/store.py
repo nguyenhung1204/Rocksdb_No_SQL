@@ -9,6 +9,9 @@ Thiet ke tong quan (xem them trong bao cao):
   Column family "idx_trace"   : index theo trace key = trace_id + 0x00 + event_id  value = rong
   Column family "meta"        : danh sach source va bo dem su kien ben vung
   Column family "users"       : tai khoan, password hash, vai tro va trang thai
+  Column family "idx_word"    : chi muc tu   key = tu + 0x00 + event_id          value = rong
+  Column family "incidents"   : trang thai su co   key = event_id               value = JSON
+  Column family "rules", "tokens", "prefs": quy tac canh bao, token nguon gui, bo loc da luu
 
 event_id = 8 byte timestamp (ms, big-endian) + 4 byte so thu tu (big-endian)
 => so sanh byte-by-byte cung chinh la thu tu thoi gian, nen RocksDB (luu key da
@@ -24,6 +27,7 @@ import shutil
 import struct
 import threading
 import time
+from datetime import datetime, timezone
 
 from rocksdict import (
     BlockBasedOptions,
@@ -49,6 +53,17 @@ CF_INDEX_TRACE = "idx_trace"
 CF_META = "meta"
 CF_USERS = "users"
 CF_INGEST = "idx_ingest"
+CF_WORD = "idx_word"
+CF_INCIDENTS = "incidents"
+CF_RULES = "rules"
+CF_TOKENS = "tokens"
+CF_PREFS = "prefs"
+EXTRA_CFS = (CF_INDEX_LEVEL, CF_INDEX_SOURCE, CF_INDEX_TRACE, CF_META, CF_USERS, CF_INGEST,
+             CF_WORD, CF_INCIDENTS, CF_RULES, CF_TOKENS, CF_PREFS)
+ALL_CFS = ("default",) + EXTRA_CFS
+META_HOUR_PREFIX = b"\x00hour:"
+META_HOUR_VERSION = b"\x00hourv"
+META_WORD_VERSION = b"\x00wordv"
 META_COUNT_VERSION = b"\x00count:version"
 META_COUNT_TOTAL = b"\x00count:total"
 META_COUNT_LEVEL = b"\x00count:level:"
@@ -100,6 +115,15 @@ class EventSnapshot:
         self._snapshot = None
 
 
+def hour_bucket(ts_ms):
+    """Gio UTC dang yyyymmddhh cua mot thoi diem (ms)."""
+    return datetime.fromtimestamp(ts_ms // 1000, tz=timezone.utc).strftime("%Y%m%d%H")
+
+
+def hour_key(bucket, level):
+    return META_HOUR_PREFIX + bucket.encode("ascii") + b":" + level.encode("ascii")
+
+
 def make_id(ts_ms, seq=0):
     return ID_STRUCT.pack(ts_ms, seq)
 
@@ -120,7 +144,11 @@ def _base_options():
     return opts
 
 
-class LogStore:
+from .store_ext import StoreExtensions  # noqa: E402
+from .text import normalize_word, tokenize  # noqa: E402
+
+
+class LogStore(StoreExtensions):
     def __init__(self, path, sync_writes=False):
         """
         path        : thu muc chua du lieu RocksDB
@@ -137,14 +165,7 @@ class LogStore:
         db_opts.set_max_background_jobs(4)
         db_opts.increase_parallelism(4)
 
-        cfs = {
-            CF_INDEX_LEVEL: _base_options(),
-            CF_INDEX_SOURCE: _base_options(),
-            CF_INDEX_TRACE: _base_options(),
-            CF_META: _base_options(),
-            CF_USERS: _base_options(),
-            CF_INGEST: _base_options(),
-        }
+        cfs = {name: _base_options() for name in EXTRA_CFS}
         self.db = Rdict(path, db_opts, column_families=cfs)
         self.cf_level = self.db.get_column_family(CF_INDEX_LEVEL)
         self.cf_source = self.db.get_column_family(CF_INDEX_SOURCE)
@@ -152,6 +173,11 @@ class LogStore:
         self.cf_meta = self.db.get_column_family(CF_META)
         self.cf_users = self.db.get_column_family(CF_USERS)
         self.cf_ingest = self.db.get_column_family(CF_INGEST)
+        self.cf_word = self.db.get_column_family(CF_WORD)
+        self.cf_incidents = self.db.get_column_family(CF_INCIDENTS)
+        self.cf_rules = self.db.get_column_family(CF_RULES)
+        self.cf_tokens = self.db.get_column_family(CF_TOKENS)
+        self.cf_prefs = self.db.get_column_family(CF_PREFS)
         self.h_default = self.db.get_column_family_handle("default")
         self.h_level = self.db.get_column_family_handle(CF_INDEX_LEVEL)
         self.h_source = self.db.get_column_family_handle(CF_INDEX_SOURCE)
@@ -159,6 +185,11 @@ class LogStore:
         self.h_meta = self.db.get_column_family_handle(CF_META)
         self.h_users = self.db.get_column_family_handle(CF_USERS)
         self.h_ingest = self.db.get_column_family_handle(CF_INGEST)
+        self.h_word = self.db.get_column_family_handle(CF_WORD)
+        self.h_incidents = self.db.get_column_family_handle(CF_INCIDENTS)
+        self.h_rules = self.db.get_column_family_handle(CF_RULES)
+        self.h_tokens = self.db.get_column_family_handle(CF_TOKENS)
+        self.h_prefs = self.db.get_column_family_handle(CF_PREFS)
 
         wo = WriteOptions()
         wo.sync = bool(sync_writes)
@@ -169,6 +200,8 @@ class LogStore:
         self._late_sequences = {}
         self._known_sources = set(self._load_sources())
         self._total_events, self._event_counts = self._load_event_counts()
+        self._ensure_hour_counts()
+        self._ensure_word_index()
 
     # ------------------------------------------------------------------ noi bo
     def _load_last_id(self):
@@ -229,13 +262,112 @@ class LogStore:
         wb.put(META_COUNT_TOTAL, str(updated_total).encode("ascii"), self.h_meta)
         return updated_total, updated_counts
 
-    def _next_id(self, ts_ms):
-        """Tao ID theo timestamp su kien; log den tre van giu dung thoi diem."""
+    def column_families(self):
+        """(ten, doi tuong CF) cua moi column family, dung cho thong ke va bao tri."""
+        return [("default", self.db)] + [(name, self.db.get_column_family(name)) for name in EXTRA_CFS]
+
+    # ---- bo dem theo gio (CN3) ----
+    def _hour_delta_batch(self, wb, hour_deltas):
+        """Cong don so su kien theo (gio, muc); ghi gia tri tuyet doi vao cung WriteBatch."""
+        for (bucket, level), delta in hour_deltas.items():
+            if not delta:
+                continue
+            key = hour_key(bucket, level)
+            current = int(self.cf_meta.get(key) or b"0") + delta
+            if current < 0:
+                raise RuntimeError("hourly count would become negative")
+            if current:
+                wb.put(key, str(current).encode("ascii"), self.h_meta)
+            else:
+                wb.delete(key, self.h_meta)
+
+    def _ensure_hour_counts(self):
+        if self.cf_meta.get(META_HOUR_VERSION) == b"1":
+            return
+        self.rebuild_hour_counts()
+
+    def rebuild_hour_counts(self):
+        """Dung lai bo dem theo gio bang cach quet CF default (CSDL cu hoac sau loi)."""
+        counts = {}
+        it = self.db.iter()
+        it.seek_to_first()
+        while it.valid():
+            ts_ms, _ = split_id(it.key())
+            level = json.loads(it.value().decode("utf-8"))["level"]
+            bucket = (hour_bucket(ts_ms), level)
+            counts[bucket] = counts.get(bucket, 0) + 1
+            it.next()
+        wb = WriteBatch(raw_mode=True)
+        wb.delete_range(META_HOUR_PREFIX, META_HOUR_PREFIX + b"\xff", self.h_meta)
+        for (bucket, level), count in counts.items():
+            wb.put(hour_key(bucket, level), str(count).encode("ascii"), self.h_meta)
+        wb.put(META_HOUR_VERSION, b"1", self.h_meta)
+        self.db.write(wb)
+        return sum(counts.values())
+
+    # ---- chi muc tu (CN12) ----
+    @staticmethod
+    def _word_keys(event_id, msg):
+        return [word.encode("utf-8") + b"\x00" + event_id for word in tokenize(msg)]
+
+    def _ensure_word_index(self):
+        if self.cf_meta.get(META_WORD_VERSION) == b"1":
+            return
+        self.rebuild_word_index()
+
+    def rebuild_word_index(self, progress=None):
+        """Xoa va dung lai CF idx_word tu toan bo su kien. Tra ve so su kien da lap chi muc."""
+        wb = WriteBatch(raw_mode=True)
+        wb.delete_range(b"", b"\xff" * 80, self.h_word)
+        self.db.write(wb)
+        it = self.db.iter()
+        it.seek_to_first()
+        wb = WriteBatch(raw_mode=True)
+        done = pending = 0
+        while it.valid():
+            record = json.loads(it.value().decode("utf-8"))
+            for key in self._word_keys(it.key(), record.get("msg", "")):
+                wb.put(key, b"", self.h_word)
+            done += 1
+            pending += 1
+            if pending >= 2000:
+                self.db.write(wb)
+                wb = WriteBatch(raw_mode=True)
+                pending = 0
+                if progress:
+                    progress(done)
+            it.next()
+        wb.put(META_WORD_VERSION, b"1", self.h_meta)
+        self.db.write(wb)
+        if progress:
+            progress(done)
+        return done
+
+    def _delete_event_in_batch(self, wb, event_id, record, hour_deltas):
+        """Xoa ban ghi chinh va moi khoa phu thuoc (chi muc, chi muc tu, su co, ingest)."""
+        wb.delete(event_id, self.h_default)
+        wb.delete(bytes([LEVEL_NUM[record["level"]]]) + event_id, self.h_level)
+        wb.delete(record["source"].encode("utf-8") + b"\x00" + event_id, self.h_source)
+        trace_id = (record.get("fields") or {}).get("trace_id")
+        if trace_id:
+            wb.delete(trace_id.encode("utf-8") + b"\x00" + event_id, self.h_trace)
+        for key in self._word_keys(event_id, record.get("msg", "")):
+            wb.delete(key, self.h_word)
+        wb.delete(event_id, self.h_incidents)
+        self._delete_ingest_mapping(wb, event_id)
+        bucket = (hour_bucket(split_id(event_id)[0]), record["level"])
+        hour_deltas[bucket] = hour_deltas.get(bucket, 0) - 1
+
+    def _next_id(self, ts_ms, pending=None):
+        """Tao ID theo timestamp su kien; log den tre van giu dung thoi diem.
+
+        pending: tap ID da cap trong cung WriteBatch (chua ghi xuong DB) de khong cap trung.
+        """
         if ts_ms < self._last_ts:
             seq = self._late_sequences.get(ts_ms)
             if seq is None:
                 seq = 0
-                while self.db.get(make_id(ts_ms, seq)) is not None:
+                while self.db.get(make_id(ts_ms, seq)) is not None or (pending and make_id(ts_ms, seq) in pending):
                     seq += 1
             self._late_sequences[ts_ms] = seq + 1
             return make_id(ts_ms, seq), ts_ms
@@ -276,7 +408,7 @@ class LogStore:
         if len(self._late_sequences) > MAX_LATE_SEQUENCE_CACHE:
             self._late_sequences.clear()
 
-    def _add_to_batch(self, wb, event_id, level, source, msg, fields):
+    def _add_to_batch(self, wb, event_id, level, source, msg, fields, hour_deltas=None):
         value = json.dumps(
             {"level": level, "source": source, "msg": msg, "fields": fields or {}},
             ensure_ascii=False,
@@ -291,6 +423,11 @@ class LogStore:
             wb.put(trace_id.encode("utf-8") + b"\x00" + event_id, b"", self.h_trace)
         if source not in self._known_sources:
             wb.put(src, b"1", self.h_meta)
+        for key in self._word_keys(event_id, msg):
+            wb.put(key, b"", self.h_word)
+        if hour_deltas is not None:
+            bucket = (hour_bucket(split_id(event_id)[0]), level)
+            hour_deltas[bucket] = hour_deltas.get(bucket, 0) + 1
 
     # --------------------------------------------------------------------- ghi
     def put_event(self, level, source, msg, fields=None, ts_ms=None):
@@ -357,7 +494,7 @@ class LogStore:
                         level, source, msg, fields, ts_ms = event
                         if ts_ms is None:
                             ts_ms = int(time.time() * 1000)
-                        event_id, _ = self._next_id(ts_ms)
+                        event_id, _ = self._next_id(ts_ms, new_events)
                         entry = {"id": event_id.hex(), "hash": payload_hash.decode("ascii")}
                         new_entries[key] = entry
                         reverse_entries.setdefault(event_id, []).append(key)
@@ -371,12 +508,13 @@ class LogStore:
                 wb = WriteBatch(raw_mode=True)
                 new_sources = set()
                 level_deltas = dict.fromkeys(LEVELS, 0)
+                hour_deltas = {}
                 for event_id, event in new_events.items():
                     level, source, msg, fields, ts_ms = event
                     self._check_event(level, source, msg, fields)
                     if is_internal_audit_event({"source": source, "fields": fields}):
                         raise ValueError("_audit is reserved for system audit records")
-                    self._add_to_batch(wb, event_id, level, source, msg, fields)
+                    self._add_to_batch(wb, event_id, level, source, msg, fields, hour_deltas)
                     if source not in self._known_sources:
                         new_sources.add(source)
                     level_deltas[level] += 1
@@ -388,6 +526,7 @@ class LogStore:
                         [key.hex() for key in keys_for_event], separators=(",", ":")
                     ).encode("ascii"), self.h_ingest)
                 updated_total, updated_counts = self._count_delta_batch(wb, written, level_deltas)
+                self._hour_delta_batch(wb, hour_deltas)
                 self.db.write(wb)
                 self._known_sources |= new_sources
                 self._total_events, self._event_counts = updated_total, updated_counts
@@ -414,11 +553,14 @@ class LogStore:
         event = ("INFO", AUDIT_SOURCE, "%s %s" % (actor, action), fields, None)
         return self._write_events([event], allow_audit=True)[0]
 
-    def _write_events(self, events, allow_audit=False):
+    def _write_events(self, events, allow_audit=False, extra_puts=None):
+        """Ghi su kien; extra_puts = [(key, value, handle)] duoc ghi cung WriteBatch."""
         ids = []
         wb = WriteBatch(raw_mode=True)
         new_sources = set()
         level_deltas = dict.fromkeys(LEVELS, 0)
+        hour_deltas = {}
+        pending_ids = set()
         with self._lock:
             self._trim_late_sequences()
             for level, source, msg, fields, ts_ms in events:
@@ -432,15 +574,19 @@ class LogStore:
                     raise ValueError("invalid system audit record")
                 if ts_ms is None:
                     ts_ms = int(time.time() * 1000)
-                event_id, _ = self._next_id(ts_ms)
-                self._add_to_batch(wb, event_id, level, source, msg, fields)
+                event_id, _ = self._next_id(ts_ms, pending_ids)
+                pending_ids.add(event_id)
+                self._add_to_batch(wb, event_id, level, source, msg, fields, hour_deltas)
                 if source not in self._known_sources:
                     new_sources.add(source)
                 level_deltas[level] += 1
                 ids.append(event_id)
             if not ids:
                 return []
+            for key, value, handle in extra_puts or ():
+                wb.put(key, value, handle)
             updated_total, updated_counts = self._count_delta_batch(wb, len(ids), level_deltas)
+            self._hour_delta_batch(wb, hour_deltas)
             self.db.write(wb)
             self._known_sources |= new_sources
             self._total_events, self._event_counts = updated_total, updated_counts
@@ -508,7 +654,8 @@ class LogStore:
 
     def query(self, start_ms=None, end_ms=None, level=None, source=None,
               contains=None, limit=100, reverse=True, trace_id=None,
-              before_id=None, after_id=None, exclude_audit=False):
+              before_id=None, after_id=None, exclude_audit=False, word=None,
+              open_incidents=False):
         """
         Truy van su kien.
           start_ms, end_ms : khoang thoi gian [start, end] (ms), None = khong gioi han
@@ -519,6 +666,8 @@ class LogStore:
           limit            : so ban ghi toi da
           reverse          : True = moi nhat truoc
           exclude_audit    : True = bo qua ban ghi audit he thong
+          word             : tim theo mot tu hoan chinh qua chi muc idx_word
+          open_incidents   : chi lay loi ERROR/FATAL chua o trang thai "da xu ly"
         """
         if limit < 0:
             raise ValueError("limit không được âm")
@@ -538,6 +687,10 @@ class LogStore:
         if lo >= hi:
             return []
         min_level = LEVEL_NUM[level] if level else 0
+        if open_incidents:
+            min_level = max(min_level, LEVEL_NUM["ERROR"])
+        if word is not None:
+            word = normalize_word(word)
 
         if source:
             # dung index theo nguon, loc muc o buoc doc du lieu
@@ -547,6 +700,10 @@ class LogStore:
         elif trace_id:
             prefix = trace_id.encode("utf-8") + b"\x00"
             id_iter = self._ids_from_index(self.cf_trace, prefix, lo, hi, reverse)
+            rows = ((i, self.db.get(i)) for i in id_iter)
+        elif word:
+            prefix = word.encode("utf-8") + b"\x00"
+            id_iter = self._ids_from_index(self.cf_word, prefix, lo, hi, reverse)
             rows = ((i, self.db.get(i)) for i in id_iter)
         elif min_level > 0:
             # gop (merge) cac index cua tung muc >= min_level theo thu tu id
@@ -570,7 +727,11 @@ class LogStore:
                 continue
             if contains and contains.lower() not in ev["msg"].lower():
                 continue
+            if word and word not in tokenize(ev["msg"]):
+                continue
             if exclude_audit and is_internal_audit_event(ev):
+                continue
+            if open_incidents and self.incident_status(event_id) == "resolved":
                 continue
             out.append(ev)
             if len(out) >= limit:
@@ -623,12 +784,21 @@ class LogStore:
             wb.delete(old["source"].encode("utf-8") + b"\x00" + event_id, self.h_source)
             if old_trace:
                 wb.delete(old_trace.encode("utf-8") + b"\x00" + event_id, self.h_trace)
+            for key in self._word_keys(event_id, old.get("msg", "")):
+                wb.delete(key, self.h_word)
+            hour_deltas = {}
             self._add_to_batch(wb, event_id, level, source, msg, fields)
             level_deltas = dict.fromkeys(LEVELS, 0)
             if old["level"] != level:
                 level_deltas[old["level"]] -= 1
                 level_deltas[level] += 1
+                bucket = hour_bucket(split_id(event_id)[0])
+                hour_deltas[(bucket, old["level"])] = -1
+                hour_deltas[(bucket, level)] = 1
+            if LEVEL_NUM[level] < LEVEL_NUM["ERROR"]:
+                wb.delete(event_id, self.h_incidents)
             updated_total, updated_counts = self._count_delta_batch(wb, 0, level_deltas)
+            self._hour_delta_batch(wb, hour_deltas)
             self.db.write(wb)
             self._total_events, self._event_counts = updated_total, updated_counts
             self._known_sources.add(source)
@@ -646,14 +816,10 @@ class LogStore:
             if is_internal_audit_event(old):
                 raise ValueError("không thể xóa bản ghi kiểm toán")
             wb = WriteBatch(raw_mode=True)
-            wb.delete(event_id, self.h_default)
-            wb.delete(bytes([LEVEL_NUM[old["level"]]]) + event_id, self.h_level)
-            wb.delete(old["source"].encode("utf-8") + b"\x00" + event_id, self.h_source)
-            trace_id = old["fields"].get("trace_id")
-            if trace_id:
-                wb.delete(trace_id.encode("utf-8") + b"\x00" + event_id, self.h_trace)
-            self._delete_ingest_mapping(wb, event_id)
+            hour_deltas = {}
+            self._delete_event_in_batch(wb, event_id, old, hour_deltas)
             updated_total, updated_counts = self._count_delta_batch(wb, -1, {old["level"]: -1})
+            self._hour_delta_batch(wb, hour_deltas)
             self.db.write(wb)
             self._total_events, self._event_counts = updated_total, updated_counts
             return True
@@ -736,6 +902,8 @@ class LogStore:
             deleted_by_level = dict.fromkeys(LEVELS, 0)
             deleted = 0
             has_expired_audit = False
+            hour_deltas = {}
+            word_keys = []
             it = self.db.iter()
             it.seek_to_first()
             while it.valid() and it.key() < cutoff:
@@ -745,6 +913,10 @@ class LogStore:
                 else:
                     deleted_by_level[record["level"]] += 1
                     deleted += 1
+                    if not has_expired_audit:
+                        bucket = (hour_bucket(split_id(it.key())[0]), record["level"])
+                        hour_deltas[bucket] = hour_deltas.get(bucket, 0) - 1
+                        word_keys.extend(self._word_keys(it.key(), record.get("msg", "")))
                 it.next()
             if not deleted:
                 if compact:
@@ -766,8 +938,12 @@ class LogStore:
                 # cac event da ingest trong khoang het han, khong giu moi ID trong RAM.
                 for reverse_key, _ in self._scan(self.cf_ingest, b"r\x00" + MIN_ID, b"r\x00" + cutoff):
                     self._delete_ingest_mapping(wb, reverse_key[2:])
+                wb.delete_range(MIN_ID, cutoff, self.h_incidents)
+                for key in word_keys:
+                    wb.delete(key, self.h_word)
                 level_deltas = {level: -count for level, count in deleted_by_level.items() if count}
                 updated_total, updated_counts = self._count_delta_batch(wb, -deleted, level_deltas)
+                self._hour_delta_batch(wb, hour_deltas)
                 self.db.write(wb)
                 self._total_events, self._event_counts = updated_total, updated_counts
                 self._delete_expired_trace_ranges(cutoff)
@@ -778,35 +954,41 @@ class LogStore:
     def _purge_expired_preserving_audit(self, cutoff):
         it = self.db.iter()
         it.seek_to_first()
+        return self._delete_matching(it, lambda key: key < cutoff,
+                                     lambda event_id, record: not is_internal_audit_event(record))
+
+    def _delete_matching(self, it, keep_going, should_delete, id_of=None):
+        """Xoa theo lo 1000 su kien khi duyet iterator; giu ban ghi khong khop (vd audit)."""
         batch = WriteBatch(raw_mode=True)
         pending = 0
         pending_levels = dict.fromkeys(LEVELS, 0)
+        hour_deltas = {}
         deleted = 0
 
         def flush():
-            nonlocal batch, pending, pending_levels
+            nonlocal batch, pending, pending_levels, hour_deltas
             if not pending:
                 return
             level_deltas = {level: -count for level, count in pending_levels.items() if count}
             updated_total, updated_counts = self._count_delta_batch(batch, -pending, level_deltas)
+            self._hour_delta_batch(batch, hour_deltas)
             self.db.write(batch)
             self._total_events, self._event_counts = updated_total, updated_counts
             batch = WriteBatch(raw_mode=True)
             pending = 0
             pending_levels = dict.fromkeys(LEVELS, 0)
+            hour_deltas = {}
 
-        while it.valid() and it.key() < cutoff:
-            event_id = it.key()
-            record = json.loads(it.value().decode("utf-8"))
-            if not is_internal_audit_event(record):
-                batch.delete(event_id, self.h_default)
-                batch.delete(bytes([LEVEL_NUM[record["level"]]]) + event_id, self.h_level)
-                batch.delete(record["source"].encode("utf-8") + b"\x00" + event_id, self.h_source)
-                trace_id = (record.get("fields") or {}).get("trace_id")
-                if trace_id:
-                    batch.delete(trace_id.encode("utf-8") + b"\x00" + event_id, self.h_trace)
-                self._delete_ingest_mapping(batch, event_id)
-                pending_levels[record["level"]] -= 1
+        while it.valid() and keep_going(it.key()):
+            event_id = id_of(it.key()) if id_of else it.key()
+            raw = self.db.get(event_id) if id_of else it.value()
+            if raw is None:
+                it.next()
+                continue
+            record = json.loads(raw.decode("utf-8"))
+            if should_delete(event_id, record):
+                self._delete_event_in_batch(batch, event_id, record, hour_deltas)
+                pending_levels[record["level"]] += 1
                 pending += 1
                 deleted += 1
                 if pending >= 1000:
@@ -841,14 +1023,12 @@ class LogStore:
     # --------------------------------------------------------------- bao tri
     def flush(self):
         """Day memtable xuong dia thanh file SST."""
-        self.db.flush()
-        for cf in (self.cf_level, self.cf_source, self.cf_trace, self.cf_meta, self.cf_users, self.cf_ingest):
+        for _name, cf in self.column_families():
             cf.flush()
 
     def compact(self):
         """Compaction thu cong: gop file SST, thuc su giai phong dung luong sau khi xoa."""
-        self.db.compact_range(None, None)
-        for cf in (self.cf_level, self.cf_source, self.cf_trace, self.cf_meta, self.cf_users, self.cf_ingest):
+        for _name, cf in self.column_families():
             cf.compact_range(None, None)
 
     def stats(self):
@@ -857,10 +1037,7 @@ class LogStore:
             return int(v) if v is not None else 0
 
         out = {"path": self.path, "column_families": {}}
-        for name, cf in (("default", self.db), (CF_INDEX_LEVEL, self.cf_level),
-                         (CF_INDEX_SOURCE, self.cf_source), (CF_INDEX_TRACE, self.cf_trace),
-                         (CF_META, self.cf_meta), (CF_USERS, self.cf_users),
-                         (CF_INGEST, self.cf_ingest)):
+        for name, cf in self.column_families():
             out["column_families"][name] = {
                 "estimate_num_keys": prop(cf, "rocksdb.estimate-num-keys"),
                 "sst_size_bytes": prop(cf, "rocksdb.total-sst-files-size"),
@@ -893,10 +1070,12 @@ class LogStore:
     def close(self):
         # Phai dong cac column family VA bo cac handle di thi file LOCK moi duoc nha
         # (da gap loi "lock hold by current process" khi mo lai DB neu thieu buoc nay)
-        for cf in (self.cf_level, self.cf_source, self.cf_trace, self.cf_meta, self.cf_users, self.cf_ingest):
+        for cf in (self.cf_level, self.cf_source, self.cf_trace, self.cf_meta, self.cf_users, self.cf_ingest,
+                   self.cf_word, self.cf_incidents, self.cf_rules, self.cf_tokens, self.cf_prefs):
             cf.close()
         self.db.close()
         self.h_default = self.h_level = self.h_source = self.h_trace = self.h_meta = self.h_users = self.h_ingest = None
+        self.h_word = self.h_incidents = self.h_rules = self.h_tokens = self.h_prefs = None
         gc.collect()
 
     def __enter__(self):
