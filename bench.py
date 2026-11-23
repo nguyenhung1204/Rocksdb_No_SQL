@@ -151,6 +151,35 @@ def keyword_search_summary(rocks_query, sqlite_query, keyword="timeout", repeats
     }
 
 
+def word_search_summary(store, keywords, repeats=100, limit=100):
+    """So sánh tìm một từ qua chỉ mục idx_word với quét chuỗi con trên cùng LogStore (CN12)."""
+    out = {}
+    for label, keyword in keywords.items():
+        result = {"keyword": keyword}
+        for mode, run in (("word_index", lambda: store.query(word=keyword, limit=limit)),
+                          ("substring_scan", lambda: store.query(contains=keyword, limit=limit))):
+            samples = []
+            rows = []
+            for _ in range(repeats):
+                started = time.perf_counter()
+                rows = run()
+                samples.append((time.perf_counter() - started) * 1000)
+            result[mode] = {**latency_summary(samples), "returned_rows": len(rows)}
+        out[label] = result
+    return out
+
+
+def pick_rare_word(events, maximum=3):
+    """Chọn một từ chỉ xuất hiện 1..maximum lần trong dữ liệu (để đo từ hiếm)."""
+    from logstore.text import tokenize
+    counts = {}
+    for event in events:
+        for word in tokenize(event[2]):
+            counts[word] = counts.get(word, 0) + 1
+    rare = sorted(word for word, count in counts.items() if 1 <= count <= maximum and word.isalnum() and len(word) >= 4)
+    return rare[len(rare) // 2] if rare else "khongtontai"
+
+
 def _physical_memory_bytes():
     try:
         if os.name == "nt":
@@ -281,6 +310,11 @@ def main():
         keyword="timeout", repeats=a.repeat, limit=100,
     )
 
+    # --- 3b. tim theo tu: chi muc idx_word so voi quet chuoi con (CN12)
+    res["word_search_index_vs_scan_ms"] = word_search_summary(
+        rocks, {"common": "timeout", "rare": pick_rare_word(events + extra), "absent": "khongtontaitrongdulieu"},
+        repeats=min(a.repeat, 100), limit=100)
+
     # --- 4. lay 1 ban ghi theo id (chi RocksDB co "id" dang key; SQLite lay theo rowid)
     ids = [e["id"] for e in rocks.query(limit=2000)]
     ids_b = [bytes.fromhex(i) for i in ids]
@@ -306,13 +340,18 @@ def main():
     print("\n%-34s %14s %14s" % ("Phep do", "RocksDB", "SQLite"))
     print("-" * 64)
     for k, v in res.items():
-        if k == "metadata":
+        if k in ("metadata", "word_search_index_vs_scan_ms"):
             continue
         if isinstance(v["rocksdb"], dict):
             fmt = lambda stats: " ".join("%s=%.2f" % (p, val) for p, val in stats.items())
             print("%-34s %14s %14s" % (k, fmt(v["rocksdb"]), fmt(v["sqlite"])))
         else:
             print("%-34s %14.2f %14.2f" % (k, v["rocksdb"], v["sqlite"]))
+    print("\nTim theo tu (LogStore): chi muc idx_word so voi quet chuoi con, p50 ms / so dong")
+    for label, item in res["word_search_index_vs_scan_ms"].items():
+        print("  %-7s %-24s chi muc %8.3f ms (%d dong) | quet %10.3f ms (%d dong)" % (
+            label, item["keyword"], item["word_index"]["p50"], item["word_index"]["returned_rows"],
+            item["substring_scan"]["p50"], item["substring_scan"]["returned_rows"]))
     print("\n(events_per_s: cao hon la tot; ms/us/mb: thap hon la tot; query percentiles use nearest rank and report sample counts)")
 
     if a.json:

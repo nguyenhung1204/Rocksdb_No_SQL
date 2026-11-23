@@ -53,5 +53,24 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(result["sqlite"]["returned_rows"], 1)
 
 
+    def test_word_search_summary_reports_index_and_scan_for_each_keyword(self):
+        from logstore import LogStore
+        with tempfile.TemporaryDirectory() as root:
+            store = LogStore(os.path.join(root, "db"))
+            try:
+                store.put_many([("ERROR", "svc", "upstream timeout sau 5ms", {}, 1_000),
+                                ("INFO", "svc", "timeouts are different", {}, 2_000)])
+                result = bench.word_search_summary(store, {"common": "timeout"}, repeats=3, limit=10)
+                self.assertEqual(result["common"]["word_index"]["returned_rows"], 1)
+                self.assertEqual(result["common"]["substring_scan"]["returned_rows"], 2)
+                self.assertEqual(result["common"]["word_index"]["samples"], 3)
+            finally:
+                store.close()
+
+    def test_rare_word_is_picked_from_low_frequency_tokens(self):
+        events = [("INFO", "s", "alpha common", {}, 1), ("INFO", "s", "common beta", {}, 2), ("INFO", "s", "common", {}, 3)]
+        self.assertEqual(bench.pick_rare_word(events, maximum=1), "beta")
+
+
 if __name__ == "__main__":
     unittest.main()

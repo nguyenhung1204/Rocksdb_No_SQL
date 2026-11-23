@@ -126,6 +126,41 @@ def cmd_stats(a, s):
               human(v["sst_size_bytes"]), human(v["memtable_bytes"]), v["l0_files"]))
 
 
+def cmd_rocksdb_info(a, s):
+    info = s.rocksdb_info()
+    print("Thư mục DB     :", info["path"])
+    print("Tệp SST sống   :", info["sst_files"])
+    print("Sequence number:", info["latest_sequence_number"])
+    print("Tùy chọn       :", ", ".join("%s=%s" % item for item in info["options"].items()))
+    print("%-11s %12s %10s %10s %s" % ("CF", "số key (ước)", "SST", "memtable", "tệp ở L0..L6"))
+    for name, cf in info["column_families"].items():
+        print("%-11s %12d %10s %10s %s" % (name, cf["estimate_num_keys"], human(cf["sst_size_bytes"]),
+              human(cf["memtable_bytes"]), " ".join(str(n) for n in cf["files_per_level"])))
+
+
+def cmd_stats_hourly(a, s):
+    series = s.hourly_series(a.hours)
+    print("%-16s %7s %7s %7s %7s %7s %8s" % ("Giờ (địa phương)", "DEBUG", "INFO", "WARN", "ERROR", "FATAL", "Tổng"))
+    for row in series:
+        c = row["counts"]
+        print("%-16s %7d %7d %7d %7d %7d %8d" % (
+            datetime.datetime.fromtimestamp(row["ts"] / 1000).strftime("%Y-%m-%d %H:00"),
+            c["DEBUG"], c["INFO"], c["WARN"], c["ERROR"], c["FATAL"], sum(c.values())))
+    if a.verify:
+        ok, diff = s.verify_hour_counts()
+        print("Kiểm tra nhất quán:", "KHỚP" if ok else "LỆCH %d nhóm giờ" % len(diff))
+
+
+def cmd_rebuild_word_index(a, s):
+    started = time.perf_counter()
+
+    def progress(done):
+        print("\r  đã lập chỉ mục %d sự kiện" % done, end="", flush=True)
+
+    total = s.rebuild_word_index(progress)
+    print("\nXong: %d sự kiện trong %.2f giây" % (total, time.perf_counter() - started))
+
+
 def cmd_purge(a, s):
     if a.older_than <= 0:
         raise ValueError("--older-than phải lớn hơn 0")
@@ -259,6 +294,12 @@ def main():
 
     sub.add_parser("sources", help="liệt kê các nguồn").set_defaults(fn=cmd_sources)
     sub.add_parser("stats", help="thống kê RocksDB").set_defaults(fn=cmd_stats)
+    sub.add_parser("rocksdb-info", help="thuộc tính RocksDB theo column family và tầng").set_defaults(fn=cmd_rocksdb_info)
+    sh = sub.add_parser("stats-hourly", help="số sự kiện theo giờ từ bộ đếm")
+    sh.add_argument("--hours", type=int, default=24, choices=range(1, 169), metavar="1-168")
+    sh.add_argument("--verify", action="store_true", help="đối chiếu bộ đếm với số đếm khi quét")
+    sh.set_defaults(fn=cmd_stats_hourly)
+    sub.add_parser("rebuild-word-index", help="dựng lại chỉ mục từ idx_word").set_defaults(fn=cmd_rebuild_word_index)
 
     pg = sub.add_parser("purge", help="xóa log cũ (retention)")
     pg.add_argument("--older-than", type=parse_duration, required=True, help="ví dụ 12h, 7d")

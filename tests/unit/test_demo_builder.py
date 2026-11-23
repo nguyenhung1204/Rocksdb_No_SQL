@@ -39,6 +39,15 @@ class DemoBuilderTest(unittest.TestCase):
             # Dữ liệu phải "tươi": có sự kiện trong 60 phút gần nhất để dashboard không trống.
             self.assertGreater(store.count(now_ms - 3_600_000, now_ms), 0)
             self.assertEqual(len(store.query(trace_id="DEMO-ORDER-003", limit=100)), 7)
+            # Dữ liệu cho các chức năng mở rộng.
+            self.assertEqual(len(store.list_rules()), 2)
+            self.assertEqual(store.resolve_token(result["token"])[1], "checkout-service")
+            self.assertGreaterEqual(result["incidents"], 1)
+            self.assertEqual(store.incident_summary()["in_progress"], 1)
+            self.assertEqual(len(store.list_filters("admin")), 2)
+            self.assertEqual(len(store.list_filters("lan.nguyen")), 1)
+            self.assertGreater(store.dashboard(24, now_ms)["total"], 0)
+            self.assertTrue(store.verify_hour_counts()[0])
 
     def test_build_refuses_existing_accounts_and_reset_clears_everything(self):
         build(self.db, self.backups, 10, 1, "admin", "Admin-pass-12345", "Demo-pass-12345", seed=1)
